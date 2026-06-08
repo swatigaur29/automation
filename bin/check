@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+set -e
+
+check_mode=false
+
+if [ "$#" -gt 0 ] && [ "${1}" = "--check" ]; then
+	check_mode=true
+	shift
+fi
+
+if [ "$#" -eq 0 ]; then
+	args=(".")
+else
+	args=("$@")
+fi
+
+gherkin_files=()
+biome_files=()
+vale_files=()
+
+collect_vale_files_from_directory() {
+	local root="${1}"
+
+	while IFS= read -r file; do
+		vale_files+=("${file}")
+	done < <(
+		find "${root}" \
+			\( \
+			-path '*/.agent-dispatch/*' -o \
+			-path '*/.git/*' -o \
+			-path '*/.vale/*' -o \
+			-path '*/node_modules/*' -o \
+			-path '*/tmp/*' \
+			\) -prune -o \
+			\( -name '*.feature' -o -name '*.md' -o -name '*.mdx' \) \
+			-type f -print
+	)
+}
+
+for path in "${args[@]}"; do
+	if [[ "${path}" == "package-lock.json" || "${path}" == node_modules* ]]; then
+		continue
+	fi
+
+	if [[ -d "${path}" ]]; then
+		gherkin_files+=("${path}")
+		biome_files+=("${path}")
+		collect_vale_files_from_directory "${path}"
+	elif [[ "${path}" == *.feature || "${path}" == *.md || "${path}" == *.mdx ]]; then
+		vale_files+=("${path}")
+	fi
+
+	if [[ "${path}" == *.feature ]]; then
+		gherkin_files+=("${path}")
+	else
+		biome_files+=("${path}")
+	fi
+done
+
+if "${check_mode}"; then
+	mode=""
+	label="Checking"
+else
+	mode="--write"
+	label="Formatting"
+fi
+
+echo "${label} .feature files with Prettier..."
+npx prettier "${mode}" --ignore-unknown "${args[@]}"
+
+if [ "${#gherkin_files[@]}" -gt 0 ]; then
+	echo "Checking for placeholder feature files..."
+	node bin/lint-placeholder-features.js
+
+	echo "Linting .feature files with gherkin-lint..."
+	npx gherkin-lint "${gherkin_files[@]}"
+
+	echo "Checking native feature conventions..."
+	node bin/lint-native-feature-conventions.js
+
+	echo "Checking placeholder casing in .feature files..."
+	node bin/lint-placeholder-casing.js "${gherkin_files[@]}"
+else
+	echo "No .feature files to lint"
+fi
+
+if [ "${#biome_files[@]}" -gt 0 ]; then
+	echo "Linting Biome-supported files..."
+	npx biome check "${mode}" --files-ignore-unknown true "${biome_files[@]}"
+else
+	echo "No Biome-supported files to lint"
+fi
+
+echo "Checking spelling..."
+npx cspell "${args[@]}"
+
+if [ "${#vale_files[@]}" -gt 0 ]; then
+	echo "Linting prose with Vale..."
+	.vale/vale "${vale_files[@]}"
+else
+	echo "No prose files to lint with Vale"
+fi

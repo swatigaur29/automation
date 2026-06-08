@@ -1,0 +1,18 @@
+extends: substitution
+message: "Proper nouns should be capitalized: '%s'"
+level: error
+ignorecase: false
+scope: raw
+nonword: true
+swap:
+    '([^@])\bamerican express\b': American Express
+    '([^@])\bamex\b': Amex
+    '([^@])\bapple pay\b': Apple Pay
+    '([^@])\bbraintree\b': Braintree
+    '([^@])\bdiscover\b': Discover
+    '([^@])\bgoogle pay\b': Google Pay
+    '([^@])\bgr4vy\b': Gr4vy
+    '([^@])\bmaster card\b': Mastercard
+    '([^@])\bmastercard\b': Mastercard
+    '([^@])\bpaypal\b': PayPal
+    '([^@])\bvisa\b': Visa

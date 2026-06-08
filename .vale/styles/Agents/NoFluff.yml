@@ -1,0 +1,12 @@
+extends: existence
+message: "Avoid vague phrasing in agent instructions: '%s'. Use 'must', 'always', or 'never' instead."
+level: warning
+ignorecase: true
+tokens:
+  - '\bmight\b'
+  - '\bpossibly\b'
+  - '\bgenerally\b'
+  - '\btypically\b'
+  - '\busually\b'
+  - '\bperhaps\b'
+  - '\bsomewhat\b'

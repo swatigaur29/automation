@@ -1,0 +1,28 @@
+* @gametimesf/eng-mobile @gametimesf/web
+/.editorconfig @gametimesf/mobile-admin @gametimesf/web-admin
+/.gherkin-lintignore @gametimesf/mobile-admin @gametimesf/web-admin
+/.gherkin-lintrc @gametimesf/mobile-admin @gametimesf/web-admin
+/.githooks/ @gametimesf/mobile-admin @gametimesf/web-admin
+/.github/ @gametimesf/mobile-admin @gametimesf/web-admin
+/.gitignore @gametimesf/mobile-admin @gametimesf/web-admin
+/.nvmrc @gametimesf/mobile-admin @gametimesf/web-admin
+/.prettierignore @gametimesf/mobile-admin @gametimesf/web-admin
+/.prettierrc.js @gametimesf/mobile-admin @gametimesf/web-admin
+/.vale.ini @gametimesf/mobile-admin @gametimesf/web-admin
+/appium/ @gametimesf/eng-mobile
+/bin/ @gametimesf/mobile-admin @gametimesf/web-admin
+/biome.json @gametimesf/mobile-admin @gametimesf/web-admin
+/CONTRIBUTING.md @gametimesf/mobile-admin @gametimesf/web-admin
+/cspell.json @gametimesf/mobile-admin @gametimesf/web-admin
+/cucumber.config.cjs @gametimesf/mobile-admin @gametimesf/web-admin
+/docker-compose.mailhog.yml @gametimesf/mobile-admin @gametimesf/web-admin
+/features/native/ @gametimesf/eng-mobile @gametimesf/qa @gametimesf/web-qa
+/features/shared/ @gametimesf/eng-mobile @gametimesf/qa @gametimesf/web @gametimesf/web-qa
+/features/web/ @gametimesf/web @gametimesf/qa @gametimesf/web-qa
+/package-lock.json @gametimesf/mobile-admin @gametimesf/web-admin
+/package.json @gametimesf/mobile-admin @gametimesf/web-admin
+/playwright/ @gametimesf/web
+/README.md @gametimesf/mobile-admin @gametimesf/web-admin
+/steps/native/ @gametimesf/eng-mobile
+/steps/web/ @gametimesf/web
+/tsconfig.json @gametimesf/mobile-admin @gametimesf/web-admin

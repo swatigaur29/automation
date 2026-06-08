@@ -1,0 +1,42 @@
+name: Setup Appium (iOS)
+description: Setup and run iOS simulator and execute tests
+inputs:
+    os-version:
+        description: "iOS version"
+        required: true
+    tags:
+        description: "Cucumber tag expression"
+        required: true
+runs:
+    using: "composite"
+    steps:
+        - name: Run iOS scenario
+          shell: bash
+          run: |
+              set -euo pipefail
+              # Determine simulator runtime and device type
+              SIM_RUNTIME_LINE=$(xcrun simctl list runtimes | grep "iOS ${{ inputs.os-version }}" | awk '/iOS/ && /available/ {print; exit}')
+              SIM_RUNTIME=$(awk '{print $(NF-1)}' <<<"${SIM_RUNTIME_LINE}")
+              SIM_VERSION=$(awk -F'[() ]+' '{for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+(\.[0-9]+)*$/) {print $i; exit}}' <<<"${SIM_RUNTIME_LINE}")
+              DEVICE_TYPE=$(xcrun simctl list devicetypes | awk -F'[()]' '/iPhone 15/ {print $2; exit}')
+              if [ -z "${DEVICE_TYPE}" ]; then
+                DEVICE_TYPE=$(xcrun simctl list devicetypes | awk -F'[()]' '/iPhone 14/ {print $2; exit}')
+              fi
+              if [ -z "${DEVICE_TYPE}" ] || [ -z "${SIM_RUNTIME}" ]; then
+                echo "Unable to locate a suitable iOS simulator runtime or device type." >&2
+                xcrun simctl list
+                exit 1
+              fi
+              SIM_NAME="CodexDemo-${RANDOM}"
+              SIM_UDID=$(xcrun simctl create "${SIM_NAME}" "${DEVICE_TYPE}" "${SIM_RUNTIME}")
+              cleanup() {
+                xcrun simctl shutdown "${SIM_UDID}" >/dev/null 2>&1 || true
+                xcrun simctl delete "${SIM_UDID}" >/dev/null 2>&1 || true
+              }
+              trap cleanup EXIT
+              xcrun simctl boot "${SIM_UDID}"
+              xcrun simctl bootstatus "${SIM_UDID}" -b
+              APPIUM_DEVICE_NAME="${SIM_NAME}" \
+              APPIUM_PLATFORM_VERSION="${SIM_VERSION}" \
+              APPIUM_UDID="${SIM_UDID}" \
+              npm run test:native:ios -- --tags "${{ inputs.tags }}"

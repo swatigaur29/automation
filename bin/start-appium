@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+APPIUM_HOST=${APPIUM_HOST:-127.0.0.1}
+APPIUM_PORT=${APPIUM_PORT:-4723}
+APPIUM_PATH=${APPIUM_PATH:-/}
+APPIUM_LOG_LEVEL=${APPIUM_LOG_LEVEL:-info}
+APPIUM_ALLOW_INSECURE=${APPIUM_ALLOW_INSECURE-uiautomator2:adb_shell}
+
+ensure_leading_slash() {
+	local value=${1}
+
+	case "${value}" in
+		'')
+			echo "/"
+			;;
+		/*)
+			echo "${value}"
+			;;
+		*)
+			echo "/${value}"
+			;;
+	esac
+}
+
+status_endpoint() {
+	local base=${1}
+
+	case "${base}" in
+		'/')
+			echo "/status"
+			;;
+		*)
+			local trimmed="${base%/}"
+			echo "${trimmed}/status"
+			;;
+	esac
+}
+
+check_existing_appium() {
+	local host=${1}
+	local port=${2}
+	local status_path=${3}
+
+	node - "${host}" "${port}" "${status_path}" << 'NODE'
+const { URL } = require('node:url');
+const fetch = globalThis.fetch;
+const [host, port, statusPath] = process.argv.slice(2);
+const url = new URL(`http://${host}:${port}${statusPath}`);
+
+const controller = new AbortController();
+const timeout = setTimeout(() => controller.abort(), 1000);
+let finished = false;
+
+const finish = (code) => {
+	if (finished) return;
+	finished = true;
+	clearTimeout(timeout);
+	process.exit(code);
+};
+
+fetch(url, { signal: controller.signal })
+	.then((res) => {
+		if (!res.ok) {
+			throw new Error(`Unexpected status ${res.status}`);
+		}
+
+		return res.text();
+	})
+	.then(() => finish(0))
+	.catch(() => finish(1));
+NODE
+}
+
+APP_BASE_PATH=$(ensure_leading_slash "${APPIUM_PATH}")
+STATUS_PATH=$(status_endpoint "${APP_BASE_PATH}")
+APP_BASE_URL="http://${APPIUM_HOST}:${APPIUM_PORT}${APP_BASE_PATH}"
+
+if check_existing_appium "${APPIUM_HOST}" "${APPIUM_PORT}" "${STATUS_PATH}"; then
+	echo "Appium server already running on ${APP_BASE_URL}" >&2
+	exit 0
+fi
+
+APPIUM_BIN_DEFAULT=""
+
+if command -v appium > /dev/null 2>&1; then
+	APPIUM_BIN_DEFAULT=$(command -v appium)
+elif command -v npx > /dev/null 2>&1; then
+	APPIUM_BIN_DEFAULT="$(command -v npx) appium"
+fi
+
+APPIUM_BIN=${APPIUM_BIN:-$APPIUM_BIN_DEFAULT}
+
+if [ -z "${APPIUM_BIN}" ]; then
+	echo "Unable to locate Appium CLI. Install it (npm install appium) or set APPIUM_BIN." >&2
+	exit 1
+fi
+
+read -r -a APPIUM_COMMAND <<< "${APPIUM_BIN}"
+
+APPIUM_ARGS=(
+	--address "${APPIUM_HOST}"
+	--port "${APPIUM_PORT}"
+	--log-level "${APPIUM_LOG_LEVEL}"
+	--log-timestamp
+)
+
+if [ -n "${APPIUM_ALLOW_INSECURE}" ]; then
+	APPIUM_ARGS+=(--allow-insecure="${APPIUM_ALLOW_INSECURE}")
+fi
+
+if [ "${APP_BASE_PATH}" != "/" ]; then
+	APPIUM_ARGS+=(--base-path "${APP_BASE_PATH}")
+fi
+
+if [ -n "${APPIUM_SERVER_ARGS:-}" ]; then
+	# Respect quoting inside APPIUM_SERVER_ARGS by reusing the shell's parser.
+	eval "set -- ${APPIUM_SERVER_ARGS}"
+	EXTRA_ARGS=("$@")
+	APPIUM_ARGS+=("${EXTRA_ARGS[@]}")
+fi
+
+if [ "$#" -gt 0 ]; then
+	APPIUM_ARGS+=("$@")
+fi
+
+echo "Starting Appium server on ${APP_BASE_URL}..." >&2
+exec "${APPIUM_COMMAND[@]}" "${APPIUM_ARGS[@]}"

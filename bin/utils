@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+
+command_exists() {
+	if command -v "${1}" &> /dev/null; then
+		return 0
+	fi
+
+	return 1
+}
+
+function json_escape() {
+	local s="${1}"
+
+	# backslash
+	s=${s//\\/\\\\}
+	# double-quote
+	s=${s//\"/\\\"}
+	# tab
+	s=${s//$'\t'/\\t}
+	# CR
+	s=${s//$'\r'/\\r}
+	# NL
+	s=${s//$'\n'/\\n}
+	# form feed
+	s=${s//$'\f'/\\f}
+
+	printf '%s' "${s}"
+}
+
+function lines_to_json_array() {
+	local first=1
+	local line esc
+
+	while IFS= read -r line; do
+		if [ -z "${line}" ]; then
+			continue
+		fi
+
+		esc="$(json_escape "${line}")"
+
+		if [ ${first} -eq 1 ]; then
+			printf "\"$(pwd)/${esc}\""
+			first=0
+		else
+
+			printf ", \"$(pwd)/${esc}\""
+		fi
+	done
+}

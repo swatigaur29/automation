@@ -1,0 +1,23 @@
+name: run-mailhog
+description: Start local MailHog and wait for UI
+runs:
+    using: composite
+    steps:
+        - name: Start MailHog
+          shell: bash
+          run: |
+              docker rm -f mailhog 2>/dev/null || true
+              docker run -d --name mailhog -p 1025:1025 -p 8025:8025 mailhog/mailhog:v1.0.1
+              ready=0
+              for i in {1..30}; do
+                if curl -fsS http://localhost:8025/ >/dev/null; then
+                  ready=1
+                  break
+                fi
+                sleep 1
+              done
+              if [ "$ready" -ne 1 ]; then
+                echo "MailHog UI not ready after 30s" >&2
+                docker logs --tail=100 mailhog || true
+                exit 1
+              fi

@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+if ! command -v aws > /dev/null 2>&1; then
+	echo "aws CLI not found. Skipping publish." >&2
+	exit 0
+fi
+
+RUN_ID=$(date +%Y-%m-%d-%H%M)
+
+if [[ -z "${S3_BUCKET:-}" ]]; then
+	echo "S3_BUCKET env var is required" >&2
+	exit 1
+fi
+
+if [[ -z "${S3_PREFIX:-}" ]]; then
+	echo "S3_PREFIX env var is required" >&2
+	exit 1
+fi
+
+BASE="s3://${S3_BUCKET}/${S3_PREFIX}"
+
+# Pull history if present
+aws s3 sync "${BASE}/latest/history" ./reports/results/history || true
+
+# Generate static site (default Allure CLI)
+if command -v allure > /dev/null 2>&1; then
+	allure generate ./reports/results -o ./reports/site --clean
+else
+	echo "Allure CLI not found. Skipping site generation." >&2
+	exit 0
+fi
+
+# Upload versioned run and promote latest
+aws s3 sync ./reports/site "${BASE}/run-${RUN_ID}/site" --delete
+aws s3 sync ./reports/site "${BASE}/latest" --delete
+
+echo "Published report to ${BASE}/latest"

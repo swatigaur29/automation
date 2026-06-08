@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+
+set -e
+
+echo -e "🔧 \033[96mChecking required CLI tools...\033[0m"
+
+missing=0
+
+has_nvm() {
+	if command -v nvm > /dev/null 2>&1; then
+		return 0
+	fi
+
+	if [ -n "${NVM_DIR:-}" ] && [ -s "${NVM_DIR}/nvm.sh" ]; then
+		return 0
+	fi
+
+	if [ -s "${HOME}/.nvm/nvm.sh" ]; then
+		return 0
+	fi
+
+	if command -v brew > /dev/null 2>&1; then
+		local brew_prefix
+		brew_prefix=$(brew --prefix nvm 2> /dev/null || true)
+
+		if [ -n "${brew_prefix}" ] && [ -s "${brew_prefix}/nvm.sh" ]; then
+			return 0
+		fi
+	fi
+
+	return 1
+}
+
+install_or_warn() {
+	local tool=${1}
+	local brew_pkg=${2}
+	local url=${3}
+
+	if command -v "${tool}" > /dev/null 2>&1; then
+		echo -e "✅ \033[92m\033[1m${tool}\033[22m is already installed.\033[0m"
+		return
+	fi
+
+	if command -v brew > /dev/null 2>&1; then
+		echo -e "🍺 Installing \033[1m${tool}\033[0m with Homebrew..."
+
+		if [[ "${brew_pkg}" == cask:* ]]; then
+			brew install --cask "${brew_pkg#cask:}"
+		else
+			brew install "${brew_pkg}"
+		fi
+	else
+		echo -e "🚨 \033[91mMissing required CLI: \033[1m${tool}\033[0m"
+		echo -e "    ↳ Install it manually: ${url}"
+		missing=1
+	fi
+}
+
+install_ios_runtime() {
+	if ! command -v xcodebuild > /dev/null 2>&1; then
+		echo -e "⚠️  \033[93m'xcodebuild' not available. Install Xcode from the App Store first.\033[0m"
+		return
+	fi
+
+	echo -e "⬇️  \033[96mDownloading iOS simulator runtime (this may take several minutes)...\033[0m"
+
+	if xcodebuild -downloadPlatform iOS > /tmp/xcode-download.log 2>&1 \
+		&& xcodebuild -installPlatform iOS >> /tmp/xcode-download.log 2>&1; then
+		echo -e "✅ \033[92miOS simulator runtime installed.\033[0m"
+	else
+		echo -e "⚠️  \033[93mUnable to install simulator runtime automatically.\033[0m"
+		echo -e "    ↳ Review /tmp/xcode-download.log for details or open Xcode ➝ Settings ➝ Platforms to install manually."
+	fi
+}
+
+install_or_warn gh gh https://cli.github.com/
+install_or_warn git-cliff git-cliff https://git-cliff.org/#installation
+
+if has_nvm; then
+	# cspell: ignoreWords mnvm
+	echo -e "✅ \033[92m\033[1mnvm\033[22m is already installed.\033[0m"
+else
+	install_or_warn nvm nvm https://github.com/nvm-sh/nvm
+fi
+
+# cspell: ignoreWords sdkmanager msdkmanager commandlinetools
+if [[ "$(uname -s)" == "Darwin" ]]; then
+	install_or_warn sdkmanager cask:android-commandlinetools https://developer.android.com/studio#downloads
+
+elif ! command -v sdkmanager > /dev/null 2>&1; then
+	echo -e "🚨 \033[91mMissing required CLI: \033[1msdkmanager\033[0m"
+	echo -e "    ↳ Install it manually: https://developer.android.com/studio#command-line-tools-only"
+
+	missing=1
+fi
+
+if [ -z "${ANDROID_HOME:-}" ] && [ -z "${ANDROID_SDK_ROOT:-}" ]; then
+	echo -e "⚠️  \033[93mANDROID_HOME / ANDROID_SDK_ROOT are not set.\033[0m"
+	echo -e "    ↳ After installing the SDK, add the exports below to your shell rc:"
+
+	if [[ "$(uname -s)" == "Darwin" ]]; then
+		echo -e "       export ANDROID_HOME=\"\$HOME/Library/Android/sdk\""
+	else
+		echo -e "       export ANDROID_HOME=\"\$HOME/Android/Sdk\""
+	fi
+
+	echo -e "       export ANDROID_SDK_ROOT=\"\$ANDROID_HOME\""
+	echo -e "       export PATH=\"\$PATH:\$ANDROID_HOME/platform-tools:\$ANDROID_HOME/emulator\""
+fi
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+	if ! command -v xcode-select > /dev/null 2>&1; then
+		echo -e "⚠️  \033[93mXcode command-line tools not detected.\033[0m"
+		echo -e "    ↳ Install via the App Store or run: xcode-select --install"
+
+	elif ! xcode-select -p > /dev/null 2>&1; then
+		echo -e "⚠️  \033[93mXcode path not configured.\033[0m"
+		echo -e "    ↳ Set it with: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer"
+
+	else
+		xcode_path=$(xcode-select -p 2> /dev/null || true)
+
+		if [[ "${xcode_path}" == *"CommandLineTools"* ]]; then
+			echo -e "⚠️  \033[93mCommand Line Tools selected, but a full Xcode install is required.\033[0m"
+			echo -e "    ↳ Install Xcode and run: sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer"
+
+		# cspell: ignoreWords xcrun iphonesimulator
+		elif ! xcrun --sdk iphonesimulator --show-sdk-version > /dev/null 2>&1; then
+			echo -e "⚠️  \033[93miOS simulator SDK not found. Attempting installation via xcodebuild...\033[0m"
+			install_ios_runtime
+		fi
+	fi
+fi
+
+if [ "${missing}" -eq 1 ]; then
+	echo -e "\n⚠️  \033[93mSome tools could not be auto-installed. Please install them manually before continuing.\033[0m"
+	exit 1
+fi
+
+echo -e "✅ \033[92mAll tools installed and ready.\033[0m"

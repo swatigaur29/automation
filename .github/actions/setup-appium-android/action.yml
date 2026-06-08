@@ -1,0 +1,27 @@
+name: Setup Appium (Android)
+description: Install Android SDK, run emulator, and execute tests
+inputs:
+    api-level:
+        description: "Android API level"
+        required: true
+    tags:
+        description: "Cucumber tag expression"
+        required: true
+runs:
+    using: "composite"
+    steps:
+        - name: Install Android SDK
+          uses: android-actions/setup-android@v3
+
+        - name: Run Android scenario
+          uses: ReactiveCircus/android-emulator-runner@v2
+          with:
+              api-level: ${{ inputs.api-level }}
+              target: google_apis
+              arch: x86_64
+              profile: pixel_7
+              emulator-options: "-no-window -gpu swiftshader_indirect -no-snapshot"
+              disable-animations: true
+              script: |
+                  set -euo pipefail
+                  npm run test:native:android -- --tags "${{ inputs.tags }}"

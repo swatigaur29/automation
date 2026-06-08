@@ -1,0 +1,96 @@
+name: Web Nightly QA
+
+on:
+    workflow_dispatch:
+        inputs:
+            git_tag:
+                description: Git tag or ref to checkout
+                required: false
+
+            tags:
+                description: Cucumber tag expression
+                required: false
+                default: "@e2e"
+
+    # Re-enable after the QA automation runner and web-nightly-qa environment are ready.
+    # schedule:
+    #     - cron: "0 6 * * *"
+
+jobs:
+    web-nightly:
+        name: Web nightly (${{ matrix.browser }}, ${{ matrix.formFactor }})
+        runs-on:
+            - self-hosted
+            - platform-qa-automation-ubuntu-development
+        environment: web-nightly-qa
+        timeout-minutes: 45
+        env:
+            DOMAIN: ${{ vars.WEB_QA_DOMAIN }}
+            FASTMAIL_API_TOKEN: ${{ secrets.FASTMAIL_API_TOKEN }}
+            INBOX_DRIVER: fastmail
+            QA_RUN_REPORT_S3_BUCKET: ${{ vars.QA_REPORTS_S3_BUCKET }}
+
+        strategy:
+            fail-fast: false
+            matrix:
+                browser: [chromium, firefox, webkit]
+                formFactor: [desktop, mobile]
+
+        steps:
+            - name: Validate web QA environment
+              shell: bash
+              run: |
+                  set -euo pipefail
+
+                  if [[ -z "${DOMAIN}" ]]; then
+                    echo "WEB_QA_DOMAIN must be set on the web-nightly-qa GitHub Environment." >&2
+                    exit 1
+                  fi
+                  if [[ "${INBOX_DRIVER}" == "fastmail" && -z "${FASTMAIL_API_TOKEN}" ]]; then
+                    echo "FASTMAIL_API_TOKEN must be set on the web-nightly-qa GitHub Environment." >&2
+                    exit 1
+                  fi
+
+            - name: Checkout workflow repo
+              uses: actions/checkout@v4
+
+            - name: Common setup (checkout + Node + Java + deps)
+              uses: ./.github/actions/setup-common
+              with:
+                  ref: ${{ github.event.inputs.git_tag || github.ref }}
+                  node-version: 22
+                  java-version: "17"
+                  install-deps: true
+
+            - name: Install Playwright browsers and OS deps
+              uses: ./.github/actions/setup-playwright
+
+            - name: Run QA contract (web nightly)
+              shell: bash
+              env:
+                  BROWSER: ${{ matrix.browser }}
+                  QA_RUN_REPORT_S3_PREFIX: nightly/web/${{ github.run_id }}/${{ matrix.browser }}-${{ matrix.formFactor }}
+                  TAGS: ${{ github.event.inputs.tags || '@e2e' }}
+                  WEB_DEVICE: ${{ matrix.formFactor == 'mobile' && matrix.browser == 'webkit' && 'iPhone 13' || matrix.formFactor == 'mobile' && 'Pixel 5' || '' }}
+                  WEB_FORM_FACTOR: ${{ matrix.formFactor }}
+              run: |
+                  set -euo pipefail
+
+                  bin/qa-run \
+                    --surface web \
+                    --tags "${TAGS}" \
+                    --browser "${BROWSER}" \
+                    --form-factor "${WEB_FORM_FACTOR}" \
+                    --web-device "${WEB_DEVICE}" \
+                    --results-dir reports/results \
+                    --parallel 4 \
+                    --target-env qa \
+                    --source-ref "${GITHUB_REF}" \
+                    --source-sha "${GITHUB_SHA}"
+
+            - name: Upload allure results (web nightly shard)
+              uses: actions/upload-artifact@v4
+              with:
+                  name: web-nightly-${{ matrix.browser }}-${{ matrix.formFactor }}
+                  path: reports/results
+                  if-no-files-found: ignore

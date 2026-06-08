@@ -1,0 +1,12 @@
+extends: existence
+message: "Use imperative voice for instructions: '%s' is too weak. Prefer 'must', 'do', or direct commands."
+level: warning
+ignorecase: true
+tokens:
+  - '\bshould\b'
+  - '\byou can\b'
+  - '\btry to\b'
+  - '\bfeel free\b'
+  - '\bit is recommended\b'
+  - '\bit is suggested\b'
+  - '\bplease\b'

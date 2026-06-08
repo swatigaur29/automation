@@ -1,0 +1,535 @@
+name: PR Review
+
+on:
+    pull_request:
+        types:
+            - opened
+            - synchronize
+            - reopened
+            - ready_for_review
+
+permissions:
+    checks: read
+    contents: read
+    issues: write
+    pull-requests: write
+
+env:
+    BASE_BRANCH: ${{ github.event.pull_request.base.ref }}
+
+concurrency:
+    group: pr-review-${{ github.event.pull_request.number }}
+    cancel-in-progress: true
+
+jobs:
+    pr-review:
+        if: ${{ !github.event.pull_request.head.repo.fork }}
+        runs-on: ubuntu-latest
+        env:
+            PR_REVIEW_OPENAI_API_KEY: ${{ secrets.QA_AUTOMATION_PR_REVIEW_OPENAI_API_KEY }}
+        steps:
+            - name: Skip pr-review when API key is unavailable
+              if: ${{ env.PR_REVIEW_OPENAI_API_KEY == '' }}
+              run: echo "QA_AUTOMATION_PR_REVIEW_OPENAI_API_KEY is not configured; skipping automated PR review."
+
+            - name: Checkout PR head
+              if: ${{ env.PR_REVIEW_OPENAI_API_KEY != '' }}
+              uses: actions/checkout@v4
+              with:
+                  ref: ${{ github.event.pull_request.head.sha }}
+                  fetch-depth: 0
+
+            - name: Ensure base branch is available locally
+              if: ${{ env.PR_REVIEW_OPENAI_API_KEY != '' }}
+              run: git fetch --no-tags origin ${{ env.BASE_BRANCH }}
+
+            - name: Set up Node based on the version specified in .nvmrc
+              if: ${{ env.PR_REVIEW_OPENAI_API_KEY != '' }}
+              uses: actions/setup-node@v4
+              with:
+                  node-version-file: .nvmrc
+                  cache: npm
+
+            - name: Install node_modules
+              if: ${{ env.PR_REVIEW_OPENAI_API_KEY != '' }}
+              run: npm ci --ignore-scripts
+
+            - name: Run Codex pr-review for summary and inline findings
+              if: ${{ env.PR_REVIEW_OPENAI_API_KEY != '' }}
+              id: run_codex
+              uses: openai/codex-action@v1.6
+              with:
+                  openai-api-key: ${{ env.PR_REVIEW_OPENAI_API_KEY }}
+                  sandbox: workspace-write
+                  output-file: pr-review-results.json
+                  output-schema: |
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["risk_level", "blocking_issues", "suggestion_issues", "risk_factors", "summary", "inline_comments"],
+                        "properties": {
+                          "risk_level": {
+                            "type": "string",
+                            "enum": ["high", "medium", "low"]
+                          },
+                          "blocking_issues": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "suggestion_issues": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "risk_factors": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "summary": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "inline_comments": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": ["path", "line", "body"],
+                              "properties": {
+                                "path": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "line": {
+                                  "type": "integer",
+                                  "minimum": 1
+                                },
+                                "body": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                  prompt: |
+                      Use the `qa-review` skill from this repository and follow `/.codex/skills/qa-review/SKILL.md`.
+                      Also follow the review policy in `/.agents/REVIEW_INSTRUCTIONS.md`.
+
+                      Review the current pull request checkout in local branch mode. The base branch is `${{ env.BASE_BRANCH }}`.
+
+                      Do not modify repository files. Do not run `git commit`, `git push`, or open a pull request.
+
+                      Return only JSON matching the provided schema.
+
+                      Set:
+                      - `risk_level` using the policy in `/.agents/REVIEW_INSTRUCTIONS.md`
+                      - `blocking_issues` to the count of must-fix findings
+                      - `suggestion_issues` to the count of non-blocking findings
+                      - `risk_factors` to a short list of concrete reasons for the chosen risk level
+
+                      The `summary` field must be Markdown for a top-level PR overview comment. Include:
+                      - overall verdict
+                      - risk level
+                      - blocking and suggestion counts
+                      - risk factors
+                      - brief grouped findings
+                      - any general findings that cannot be attached to a single diff line
+
+                      The `inline_comments` field must contain only findings that can be expressed as GitHub inline review comments on the current PR diff.
+
+                      For each `inline_comments` entry:
+                      - `path` must be a repo-relative file path in the PR.
+                      - `line` must be the line number in the new file on the RIGHT side of the diff.
+                      - `body` must be concise and review-ready.
+                      - Start `body` with severity, for example `High:` or `Medium:`.
+
+                      Exclude duplicate inline findings and anything that cannot be tied to a single changed line in the PR from `inline_comments`. Put those broader findings in `summary` instead.
+
+                      If there are no valid inline findings, return an empty `inline_comments` array.
+
+            - name: Delete prior bot comments and post fresh review
+              if: ${{ env.PR_REVIEW_OPENAI_API_KEY != '' && steps.run_codex.conclusion == 'success' }}
+              uses: actions/github-script@v7
+              env:
+                  REVIEW_RESULTS_PATH: pr-review-results.json
+              with:
+                  github-token: ${{ github.token }}
+                  script: |
+                      const fs = require('fs');
+
+                      const inlineMarker = '<!-- pr-review-inline -->';
+                      const summaryMarker = '<!-- pr-review-summary -->';
+                      const owner = context.repo.owner;
+                      const repo = context.repo.repo;
+                      const pull_number = context.payload.pull_request.number;
+                      const commit_id = context.payload.pull_request.head.sha;
+
+                      const parseValidRightLines = (patch) => {
+                        const validRightLines = new Set();
+                        if (!patch) {
+                          return validRightLines;
+                        }
+
+                        let newLine = 0;
+                        for (const line of patch.split('\n')) {
+                          const match = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+                          if (match) {
+                            newLine = Number(match[1]);
+                            continue;
+                          }
+
+                          if (line.startsWith('+++') || line.startsWith('---')) {
+                            continue;
+                          }
+
+                          if (line.startsWith('+')) {
+                            validRightLines.add(newLine);
+                            newLine += 1;
+                            continue;
+                          }
+
+                          if (line.startsWith(' ')) {
+                            validRightLines.add(newLine);
+                            newLine += 1;
+                          }
+                        }
+
+                        return validRightLines;
+                      };
+
+                      const chunk = (items, size) => {
+                        const output = [];
+                        for (let i = 0; i < items.length; i += size) {
+                          output.push(items.slice(i, i + size));
+                        }
+                        return output;
+                      };
+
+                      let rawResults;
+                      try {
+                        rawResults = JSON.parse(fs.readFileSync(process.env.REVIEW_RESULTS_PATH, 'utf8'));
+                      } catch (error) {
+                        core.setFailed(`Failed to read or parse ${process.env.REVIEW_RESULTS_PATH}: ${error.message}`);
+                        return;
+                      }
+
+                      if (!rawResults || typeof rawResults !== 'object') {
+                        core.setFailed('pr-review-results.json must contain a JSON object.');
+                        return;
+                      }
+
+                      if (!['high', 'medium', 'low'].includes(rawResults.risk_level)) {
+                        core.setFailed('pr-review-results.json must contain a risk_level of high, medium, or low.');
+                        return;
+                      }
+
+                      if (!Number.isInteger(rawResults.blocking_issues) || rawResults.blocking_issues < 0) {
+                        core.setFailed('pr-review-results.json must contain a non-negative integer blocking_issues value.');
+                        return;
+                      }
+
+                      if (!Number.isInteger(rawResults.suggestion_issues) || rawResults.suggestion_issues < 0) {
+                        core.setFailed('pr-review-results.json must contain a non-negative integer suggestion_issues value.');
+                        return;
+                      }
+
+                      if (!Array.isArray(rawResults.risk_factors) || rawResults.risk_factors.some((factor) => typeof factor !== 'string' || factor.length === 0)) {
+                        core.setFailed('pr-review-results.json must contain a risk_factors array of non-empty strings.');
+                        return;
+                      }
+
+                      if (typeof rawResults.summary !== 'string') {
+                        core.setFailed('pr-review-results.json must contain a string summary.');
+                        return;
+                      }
+
+                      if (!Array.isArray(rawResults.inline_comments)) {
+                        core.setFailed('pr-review-results.json must contain an inline_comments array.');
+                        return;
+                      }
+
+                      for (const comment of rawResults.inline_comments) {
+                        if (typeof comment.path !== 'string' || comment.path.length === 0) {
+                          core.setFailed('Each inline_comment must have a non-empty string path.');
+                          return;
+                        }
+
+                        if (!Number.isInteger(comment.line) || comment.line < 1) {
+                          core.setFailed('Each inline_comment must have a positive integer line.');
+                          return;
+                        }
+
+                        if (typeof comment.body !== 'string' || comment.body.length === 0) {
+                          core.setFailed('Each inline_comment must have a non-empty string body.');
+                          return;
+                        }
+                      }
+
+                      const existingReviewComments = await github.paginate(github.rest.pulls.listReviewComments, {
+                        owner,
+                        repo,
+                        pull_number,
+                        per_page: 100,
+                      });
+
+                      for (const comment of existingReviewComments) {
+                        if (comment.user?.login === 'github-actions[bot]' && comment.body?.includes(inlineMarker)) {
+                          try {
+                            await github.rest.pulls.deleteReviewComment({
+                              owner,
+                              repo,
+                              comment_id: comment.id,
+                            });
+                          } catch (error) {
+                            core.warning(`Failed to delete review comment ${comment.id}: ${error.message}`);
+                          }
+                        }
+                      }
+
+                      const existingIssueComments = await github.paginate(github.rest.issues.listComments, {
+                        owner,
+                        repo,
+                        issue_number: pull_number,
+                        per_page: 100,
+                      });
+
+                      for (const comment of existingIssueComments) {
+                        if (comment.user?.login === 'github-actions[bot]' && comment.body?.includes(summaryMarker)) {
+                          try {
+                            await github.rest.issues.deleteComment({
+                              owner,
+                              repo,
+                              comment_id: comment.id,
+                            });
+                          } catch (error) {
+                            core.warning(`Failed to delete issue comment ${comment.id}: ${error.message}`);
+                          }
+                        }
+                      }
+
+                      const existingReviews = await github.paginate(github.rest.pulls.listReviews, {
+                        owner,
+                        repo,
+                        pull_number,
+                        per_page: 100,
+                      });
+
+                      for (const review of existingReviews) {
+                        if (
+                          review.user?.login === 'github-actions[bot]' &&
+                          (review.body?.includes(inlineMarker) || review.body?.includes(summaryMarker)) &&
+                          review.state === 'APPROVED'
+                        ) {
+                          try {
+                            await github.rest.pulls.dismissReview({
+                              owner,
+                              repo,
+                              pull_number,
+                              review_id: review.id,
+                              message: 'Superseded by a new automated review.',
+                            });
+                          } catch (error) {
+                            core.warning(`Failed to dismiss review ${review.id}: ${error.message}`);
+                          }
+                        }
+                      }
+
+                      const existingLabels = await github.paginate(github.rest.issues.listLabelsOnIssue, {
+                        owner,
+                        repo,
+                        issue_number: pull_number,
+                        per_page: 100,
+                      });
+
+                      const managedLabels = [
+                        {
+                          name: 'needs-human-review',
+                          color: 'B60205',
+                          description: 'Requires human approval before merge',
+                        },
+                        {
+                          name: 'ready for review',
+                          color: '0E8A16',
+                          description: 'Blocking issues resolved and CI is green',
+                        },
+                        {
+                          name: 'auto-merge',
+                          color: '5319E7',
+                          description: 'Safe for automatic merge after approval',
+                        },
+                      ];
+
+                      for (const label of managedLabels) {
+                        try {
+                          await github.rest.issues.getLabel({
+                            owner,
+                            repo,
+                            name: label.name,
+                          });
+                        } catch (error) {
+                          if (error.status === 404) {
+                            await github.rest.issues.createLabel({
+                              owner,
+                              repo,
+                              name: label.name,
+                              color: label.color,
+                              description: label.description,
+                            });
+                            continue;
+                          }
+
+                          throw error;
+                        }
+                      }
+
+                      for (const label of existingLabels) {
+                        if (managedLabels.some((managedLabel) => managedLabel.name === label.name)) {
+                          try {
+                            await github.rest.issues.removeLabel({
+                              owner,
+                              repo,
+                              issue_number: pull_number,
+                              name: label.name,
+                            });
+                          } catch (error) {
+                            if (error.status !== 404) {
+                              core.warning(`Failed to remove label ${label.name}: ${error.message}`);
+                            }
+                          }
+                        }
+                      }
+
+                      const checkRuns = await github.paginate(
+                        github.rest.checks.listForRef,
+                        {
+                          owner,
+                          repo,
+                          ref: commit_id,
+                          per_page: 100,
+                        },
+                        (response) => response.data.check_runs
+                      );
+
+                      const currentJobName = process.env.GITHUB_JOB;
+                      const relevantCheckRuns = checkRuns.filter((checkRun) => checkRun.name !== currentJobName);
+                      const successfulConclusions = new Set(['success', 'neutral', 'skipped']);
+                      const checksGreen = relevantCheckRuns.length > 0 &&
+                        relevantCheckRuns.every(
+                          (checkRun) => checkRun.status === 'completed' && successfulConclusions.has(checkRun.conclusion)
+                        );
+
+                      const files = await github.paginate(github.rest.pulls.listFiles, {
+                        owner,
+                        repo,
+                        pull_number,
+                        per_page: 100,
+                      });
+
+                      const validLinesByPath = new Map();
+                      for (const file of files) {
+                        validLinesByPath.set(file.filename, parseValidRightLines(file.patch));
+                      }
+
+                      const sanitizedComments = [];
+                      const invalidTargets = [];
+
+                      for (const comment of rawResults.inline_comments) {
+                        const validLines = validLinesByPath.get(comment.path);
+                        if (!validLines || !validLines.has(comment.line)) {
+                          invalidTargets.push(`${comment.path}:${comment.line}`);
+                          continue;
+                        }
+
+                        sanitizedComments.push({
+                          path: comment.path,
+                          line: comment.line,
+                          side: 'RIGHT',
+                          body: `${inlineMarker}\n${comment.body.trim()}`,
+                        });
+                      }
+
+                      if (invalidTargets.length > 0) {
+                        core.notice(`Dropped ${invalidTargets.length} findings that did not map to changed RIGHT-side lines: ${invalidTargets.join(', ')}`);
+                      }
+
+                      const summaryBody = `${summaryMarker}\n${rawResults.summary.trim()}`;
+                      const labelsToAdd = [];
+
+                      if (rawResults.risk_level === 'high') {
+                        labelsToAdd.push('needs-human-review');
+                      }
+
+                      if (rawResults.blocking_issues === 0 && checksGreen) {
+                        if (rawResults.risk_level === 'low') {
+                          labelsToAdd.push('auto-merge');
+                        }
+
+                        if (rawResults.risk_level === 'medium' || rawResults.risk_level === 'high') {
+                          labelsToAdd.push('ready for review');
+                        }
+                      }
+
+                      if (labelsToAdd.length > 0) {
+                        await github.rest.issues.addLabels({
+                          owner,
+                          repo,
+                          issue_number: pull_number,
+                          labels: labelsToAdd,
+                        });
+                      }
+
+                      const shouldApprove = rawResults.blocking_issues === 0 && rawResults.risk_level === 'low';
+
+                      if (shouldApprove) {
+                        if (sanitizedComments.length > 0) {
+                          for (const comments of chunk(sanitizedComments, 20)) {
+                            await github.rest.pulls.createReview({
+                              owner,
+                              repo,
+                              pull_number,
+                              commit_id,
+                              event: 'COMMENT',
+                              body: `${inlineMarker}\nAutomated pr-review inline findings for ${commit_id.slice(0, 7)}.`,
+                              comments,
+                            });
+                          }
+                        }
+
+                        await github.rest.pulls.createReview({
+                          owner,
+                          repo,
+                          pull_number,
+                          commit_id,
+                          event: 'APPROVE',
+                          body: summaryBody,
+                        });
+                        return;
+                      }
+
+                      await github.rest.issues.createComment({
+                        owner,
+                        repo,
+                        issue_number: pull_number,
+                        body: summaryBody,
+                      });
+
+                      if (sanitizedComments.length === 0) {
+                        core.info('No valid inline findings to post.');
+                        return;
+                      }
+
+                      for (const comments of chunk(sanitizedComments, 20)) {
+                        await github.rest.pulls.createReview({
+                          owner,
+                          repo,
+                          pull_number,
+                          commit_id,
+                          event: 'COMMENT',
+                          body: `${inlineMarker}\nAutomated pr-review inline findings for ${commit_id.slice(0, 7)}.`,
+                          comments,
+                        });
+                      }

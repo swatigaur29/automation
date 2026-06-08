@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+
+set -e # Exit on error
+
+source "$(dirname "${BASH_SOURCE[0]}")/utils"
+
+script="bin/pr"
+
+case "${npm_execpath}" in
+	*yarn*)
+		script="yarn pr"
+		;;
+	*pnpm*)
+		script="pnpm run pr --"
+		;;
+	?*) # non-empty but didn't match above
+		script="npm run pr --"
+		;;
+esac
+
+render_help() {
+	echo -e "Usage: \033[93m${script}\033[1m --title \"<title>\" [--base <branch>] [--draft]\033[0m"
+	echo
+	echo -e "Options:"
+	echo -e "  • \033[1m--title\033[0m:     Pull request title (required)"
+	echo -e "  • \033[1m--base\033[0m:      Base branch (default: main)"
+	echo -e "  • \033[1m--draft\033[0m:     Open the pull request in draft mode"
+	echo -e "  • \033[1m--help\033[0m:      Show this help message"
+	echo
+	exit 0
+}
+
+title=""
+base_branch="main"
+draft_flag=""
+
+while [[ $# -gt 0 ]]; do
+	case "${1}" in
+		--base)
+			base_branch="${2}"
+			shift 2
+			;;
+		--body)
+			body="${2}"
+			shift 2
+			;;
+		--draft)
+			draft_flag="--draft"
+			shift
+			;;
+		--help)
+			render_help
+			;;
+		--title)
+			title="${2}"
+			shift 2
+			;;
+		*)
+			echo -e "🚨 Unknown argument: \033[91m$1\033[0m"
+			render_help
+			;;
+	esac
+done
+
+if [ -z "${title}" ]; then
+	echo -e "🚨 \033[91m--title is required\033[0m"
+	render_help
+fi
+
+branch_name=$(git rev-parse --abbrev-ref HEAD)
+commits=$(git log origin/${base_branch}..HEAD --pretty=format:"%s%n%b")
+jira_ids=$(echo -e "${branch_name}\n${commits}" | grep -oE '[A-Z]+-[0-9]+' | sort -u)
+jira_links=()
+
+for id in ${jira_ids}; do
+	jira_links+=("- [${id}](${JIRA_URL_BASE}/${id})")
+done
+
+base_ref="${base_branch:-$(git symbolic-ref refs/remotes/origin/HEAD | sed 's|^refs/remotes/origin/||')}"
+head_branch="${branch_name:-$(git rev-parse --abbrev-ref HEAD)}"
+
+if command_exists git-cliff; then
+	changelog_raw=$(git-cliff --strip all "origin/${base_ref}..${head_branch}" 2> /dev/null || echo "No changelog available")
+
+	if [[ "${changelog_raw}" == "No changelog available" ]]; then
+		changelog="${changelog_raw}"
+
+	else
+		changelog=$(echo "${changelog_raw}" | sed -e '/## \[unreleased\]/Id')
+	fi
+
+else
+	echo -e "🚧 \033[93mgit-cliff not found. Install it from https://git-cliff.org/\033[0m"
+	changelog="\`git-cliff\` not available"
+fi
+
+has_tests=$(git diff --name-only origin/${base_ref}...${branch_name} | grep -E 'test|spec' || true)
+test_checkbox='- [ ] Unit/automated test case(s) added'
+
+if [ -n "${has_tests}" ]; then
+	test_checkbox='- [x] Unit/automated test case(s) added'
+fi
+
+scopes_body_text=""
+
+if [[ "${changelog}" == "No changelog available" ]] || [[ "${changelog}" == "\`git-cliff\` not available" ]]; then
+	scopes_body_text="- General"
+
+else
+	# Extract scope contents like and split comma-separated items,
+	# trim, sort uniquely, and format as "- item"
+	scopes_body_text=$(echo "${changelog}" \
+		| grep -o '([^)]*)' \
+		| sed -E 's/^\((.*)\)$/\1/' \
+		| sed 's/[[:space:]]*,[[:space:]]*/\n/g' \
+		| sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+		| grep . \
+		| sort -u \
+		| sed 's/^/- /')
+
+	if [ -z "${scopes_body_text}" ]; then
+		scopes_body_text="- General"
+	fi
+fi
+
+timestamp=$(date +%Y%m%d-%H%M%S)
+
+if [ -n "${body}" ]; then
+	tmp_file="${body}"
+else
+	tmp_file="/tmp/pr-body-${timestamp}.md"
+
+	cat > "${tmp_file}" << EOF
+Hello, I would like to make Gametime a better place by contributing the following code:
+
+## Feature/bug description:
+
+## This is how I decided to implement/fix it:
+
+${changelog}
+
+## JIRA link:
+
+$(printf "%s\n" "${jira_links[@]}")
+
+## What can this break:
+
+${scopes_body_text}
+
+## How has this been tested:
+
+${test_checkbox}
+
+## Screenshots (if applicable):
+
+EOF
+fi
+
+read -p "📝 Do you want to edit the PR body before submitting? (Y/n) " edit_choice
+
+if [[ -z "${edit_choice}" || "${edit_choice}" =~ ^[Yy]$ ]]; then
+	if [ -n "${EDITOR}" ]; then
+		"${EDITOR}" "${tmp_file}"
+
+	elif command_exists nano; then
+		nano "${tmp_file}"
+
+	elif command_exists vi; then
+		vi "${tmp_file}"
+
+	else
+		echo -e "⚠️  \033[93mNo default editor found (set \$EDITOR) or common editors (nano, vi) available. Please edit manually: ${tmp_file}\033[0m"
+	fi
+fi
+
+if command_exists gh; then
+	echo -e "🌀 \033[96mOpening GitHub PR...\033[0m"
+
+	if ! gh pr create -t "${title}" -B "${base_branch}" -a "@me" -F "${tmp_file}" ${draft_flag}; then
+		echo -e "🚨 \033[91mFailed to create PR with gh CLI.\033[0m"
+		echo -e "You can manually use the PR body at: ${tmp_file}"
+		exit 1
+	fi
+
+	echo -e "✅ \033[92mPR created successfully.\033[0m"
+	rm "${tmp_file}"
+else
+	echo -e "🚨 \033[91mgh CLI is not installed. Please install it: https://cli.github.com/\033[0m"
+	echo -e "You can manually use the PR body at: ${tmp_file}"
+	exit 1
+fi

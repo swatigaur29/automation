@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+files=()
+fix_mode=0
+has_error=0
+snake_case_regex='^[a-z][a-z0-9_]*$'
+
+to_snake_case() {
+	echo "${1}" | sed -E 's/([a-z0-9])([A-Z])/\1_\2/g; s/([A-Z])([A-Z][a-z])/\1_\2/g; s/[[:space:]_-]+/_/g' | tr '[:upper:]' '[:lower:]'
+}
+
+for arg in "$@"; do
+	if [[ "${arg}" == "--fix" ]]; then
+		fix_mode=1
+		continue
+	fi
+
+	if [[ "${arg}" == "--help" ]]; then
+		echo "Usage: ${0} [--fix] <path|file> [...]"
+
+		exit 0
+	fi
+
+	if [[ -d "${arg}" ]]; then
+		while IFS= read -r -d '' file; do
+			files+=("${file}")
+		done < <(find "${arg}" -type d -name node_modules -prune -o -type f -name "*.feature" -print0)
+	elif [[ -f "${arg}" && "${arg}" == *.feature ]]; then
+		files+=("${arg}")
+	fi
+done
+
+if [[ ${#files[@]} -eq 0 ]]; then
+	echo "No .feature files to check."
+
+	exit 0
+fi
+
+has_error=0
+
+for file in "${files[@]}"; do
+	has_logged_filename=0
+	line_num=0
+
+	if ((fix_mode == 1)); then
+		tmpfile=$(mktemp)
+	fi
+
+	while IFS= read -r line; do
+		line_num=$((line_num + 1))
+		fixed_line=${line}
+		matches=$(echo "${line}" | grep -Eo '<[^>]+>' || true)
+
+		while IFS= read -r match; do
+			if [[ -z "${match}" ]]; then
+				continue
+			fi
+
+			placeholder=$(echo "${match}" | sed -E 's/[<>]//g')
+
+			if [[ "${placeholder}" =~ ${snake_case_regex} ]]; then
+				continue
+			fi
+
+			if ((has_logged_filename == 0)); then
+				has_logged_filename=1
+				echo -e "\033[1m${file}\033[0m"
+			fi
+
+			has_error=1
+			snake_cased=$(to_snake_case "${placeholder}")
+
+			echo -e "    \033[2m${line_num}\033[0m\t\033[1m\033[31m${match}\033[0m is not snake cased, consider \033[1m\033[32m<${snake_cased}>\033[0m instead."
+
+			if ((fix_mode == 1)); then
+				fixed_line=$(sed "s|${match}|<${snake_cased}>|g" <<< "${fixed_line}")
+			fi
+		done <<< "${matches}"
+
+		if ((fix_mode == 1)); then
+			echo "${fixed_line}" >> "${tmpfile}"
+		fi
+	done < "${file}"
+
+	if ((fix_mode == 1)); then
+		mv "${tmpfile}" "${file}"
+	fi
+
+	if ((has_logged_filename == 1)); then
+		echo
+	fi
+done
+
+if ((has_error == 0)); then
+	echo "✅ All placeholders use snake_case."
+
+	exit 0
+fi
+
+if ((fix_mode == 1)); then
+	echo "🛠️	Some files were auto-fixed."
+else
+	echo "🚫 Placeholder casing check failed."
+fi
+
+exit 1

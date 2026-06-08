@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+if [[ "${SKIP_APPIUM_SETUP:-}" == "true" ]]; then
+	printf "[INFO] SKIP_APPIUM_SETUP enabled; skipping Appium setup.\n"
+	exit 0
+fi
+
+APPIUM_BIN="npx appium"
+APPIUM_REQUIRED_DRIVERS="${APPIUM_REQUIRED_DRIVERS:-uiautomator2@6,xcuitest@10}"
+
+info() {
+	printf "[INFO] %s\n" "${1}"
+}
+
+warn() {
+	printf "[WARN] %s\n" "${1}" >&2
+}
+
+error() {
+	printf "[ERROR] %s\n" "${1}" >&2
+}
+
+ensure_appium_available() {
+	local version_output
+
+	if ! version_output=$(npx --yes appium --version 2> /dev/null); then
+		error "Appium CLI is not available. Run 'npm install' before invoking setup-appium."
+		exit 1
+	fi
+
+	local version trimmed major
+	version=$(printf "%s" "${version_output}" | head -n 1)
+	trimmed=$(printf "%s" "${version}" | tr -d '[:space:]')
+
+	if [[ "${trimmed}" =~ ^([0-9]+) ]]; then
+		major=${BASH_REMATCH[1]}
+		if ((major < 3)); then
+			error "Appium ${trimmed} detected. Please upgrade to Appium 3 (npm install appium@^3)."
+			exit 1
+		fi
+	else
+		warn "Unable to parse Appium version '${version_output}'. Continuing without enforcing major version check."
+	fi
+}
+
+driver_installed() {
+	local driver_name=${1}
+	local driver_json
+
+	if ! driver_json=$(${APPIUM_BIN} driver list --json 2> /dev/null); then
+		echo "false"
+		return
+	fi
+
+	node - "${driver_name}" "${driver_json}" << 'NODE'
+const [, , name, raw] = process.argv;
+try {
+	const drivers = JSON.parse(raw ?? '[]');
+	const entry = drivers.find(item => item.name === name || item.pkgName === `appium-${name}-driver`);
+	console.log(entry?.installed ? 'true' : 'false');
+} catch {
+	console.log('false');
+}
+NODE
+}
+
+install_driver() {
+	local driver_spec=${1}
+
+	info "Installing required Appium driver '${driver_spec}'..."
+	local output
+
+	if output=$(${APPIUM_BIN} driver install "${driver_spec}" 2>&1); then
+		info "Appium driver '${driver_spec}' installed."
+		return
+	fi
+
+	if [[ "${output}" == *"already installed"* ]]; then
+		info "Appium driver '${driver_spec}' already installed."
+		return
+	fi
+
+	warn "Failed to install Appium driver '${driver_spec}'. Install manually with:"
+	warn "  npx appium driver install ${driver_spec}"
+	printf "%s\n" "${output}" >&2
+}
+
+check_android_env() {
+	if [ -n "${ANDROID_HOME:-}" ] || [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+		return
+	fi
+
+	warn "ANDROID_HOME or ANDROID_SDK_ROOT is not set. Appium will not control emulators without the Android SDK."
+	warn "See https://developer.android.com/studio/command-line/variables for setup instructions."
+}
+
+check_ios_env() {
+	if [[ "$(uname -s)" != "Darwin" ]]; then
+		return
+	fi
+
+	if ! command -v xcode-select > /dev/null 2>&1; then
+		warn "Xcode command-line tools not found. Install Xcode and run 'xcode-select --install'."
+		return
+	fi
+
+	if ! xcode-select -p > /dev/null 2>&1; then
+		warn "Xcode path is not configured. Run 'sudo xcode-select -s /Applications/Xcode.app/Contents/Developer'."
+	fi
+
+	if ! command -v xcrun > /dev/null 2>&1; then
+		warn "xcrun not available. Ensure Xcode command-line tools are installed."
+	fi
+}
+
+main() {
+	if [ "${npm_config_package_lock_only:-}" = "true" ]; then
+		info "Skipping Appium setup while generating package-lock.json only."
+		exit 0
+	fi
+
+	ensure_appium_available
+
+	IFS=',' read -r -a required_drivers <<< "${APPIUM_REQUIRED_DRIVERS}"
+	declare -a driver_names=()
+
+	for driver_spec in "${required_drivers[@]}"; do
+		# Trim leading/trailing whitespace
+		driver_spec="${driver_spec#"${driver_spec%%[![:space:]]*}"}"
+		driver_spec="${driver_spec%"${driver_spec##*[![:space:]]}"}"
+
+		[ -z "${driver_spec}" ] && continue
+
+		local driver_name="${driver_spec%%@*}"
+		driver_names+=("${driver_name}")
+
+		info "Verifying Appium ${driver_name} driver..."
+
+		if [ "$(driver_installed "${driver_name}")" != "true" ]; then
+			install_driver "${driver_spec}"
+			continue
+		fi
+
+		info "Appium ${driver_name} driver already installed."
+	done
+
+	for name in "${driver_names[@]}"; do
+		case "${name}" in
+			uiautomator2)
+				check_android_env
+				;;
+			xcuitest)
+				check_ios_env
+				;;
+		esac
+	done
+}
+
+main "$@"

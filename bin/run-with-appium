@@ -1,0 +1,333 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+if [ "$#" -eq 0 ]; then
+	echo "Usage: run-with-appium <command> [args...]" >&2
+	exit 1
+fi
+
+APPIUM_HOST=${APPIUM_HOST:-127.0.0.1}
+APPIUM_PORT=${APPIUM_PORT:-4723}
+APPIUM_PATH=${APPIUM_PATH:-/}
+APPIUM_LOG_LEVEL=${APPIUM_LOG_LEVEL:-info}
+APPIUM_ALLOW_INSECURE=${APPIUM_ALLOW_INSECURE-uiautomator2:adb_shell}
+APPIUM_WAIT_ATTEMPTS=${APPIUM_WAIT_ATTEMPTS:-60}
+
+ensure_leading_slash() {
+	local value=$1
+	case "${value}" in
+		'')
+			echo "/"
+			;;
+		/*)
+			echo "${value}"
+			;;
+		*)
+			echo "/${value}"
+			;;
+	esac
+}
+
+status_endpoint() {
+	local base=$1
+
+	case "${base}" in
+		'/')
+			echo "/status"
+			;;
+		*)
+			local trimmed="${base%/}"
+			echo "${trimmed}/status"
+			;;
+	esac
+}
+
+remote_native_provider() {
+	local provider="${NATIVE_REMOTE_PROVIDER:-${APPIUM_REMOTE_PROVIDER:-${NATIVE_DEVICE_PROVIDER:-}}}"
+
+	printf '%s' "${provider}" | tr '[:upper:]' '[:lower:]'
+}
+
+is_remote_native_provider() {
+	case "$(remote_native_provider)" in
+		browserstack)
+			return 0
+			;;
+	esac
+
+	return 1
+}
+
+first_env_value() {
+	local key
+
+	for key in "$@"; do
+		if [ -n "${!key:-}" ]; then
+			printf '%s' "${!key}"
+			return 0
+		fi
+	done
+
+	return 1
+}
+
+configure_remote_native_app() {
+	if [ "${PLATFORM:-}" != "Android" ] && [ "${PLATFORM:-}" != "iOS" ]; then
+		return 0
+	fi
+
+	if [ -n "${APPIUM_APP:-}" ]; then
+		return 0
+	fi
+
+	if ! is_remote_native_provider; then
+		return 0
+	fi
+
+	case "$(remote_native_provider)" in
+		browserstack)
+			if [ "${PLATFORM:-}" = "Android" ]; then
+				APPIUM_APP=$(first_env_value \
+					BROWSERSTACK_ANDROID_APP_ID \
+					BROWSERSTACK_ANDROID_APP_URL \
+					BROWSERSTACK_ANDROID_APP \
+					NATIVE_REMOTE_ANDROID_APP \
+					NATIVE_REMOTE_APP \
+					BROWSERSTACK_APP_ID \
+					BROWSERSTACK_APP_URL \
+					BROWSERSTACK_APP) || return 0
+			else
+				APPIUM_APP=$(first_env_value \
+					BROWSERSTACK_IOS_APP_ID \
+					BROWSERSTACK_IOS_APP_URL \
+					BROWSERSTACK_IOS_APP \
+					NATIVE_REMOTE_IOS_APP \
+					NATIVE_REMOTE_APP \
+					BROWSERSTACK_APP_ID \
+					BROWSERSTACK_APP_URL \
+					BROWSERSTACK_APP) || return 0
+			fi
+
+			export APPIUM_APP
+			;;
+	esac
+}
+
+check_existing_appium() {
+	local host=$1
+	local port=$2
+	local status_path=$3
+
+	node - "${host}" "${port}" "${status_path}" << 'NODE'
+const { URL } = require('node:url');
+const fetch = globalThis.fetch;
+const [host, port, statusPath] = process.argv.slice(2);
+const url = new URL(`http://${host}:${port}${statusPath}`);
+
+const done = (code) => {
+	if (!done.called) {
+		done.called = true;
+		process.exit(code);
+	}
+};
+done.called = false;
+
+const controller = new AbortController();
+const timeout = setTimeout(() => controller.abort(), 1000);
+
+fetch(url, { signal: controller.signal })
+	.then((res) => {
+		clearTimeout(timeout);
+
+		if (!res.ok) {
+			done(1);
+			return;
+		}
+
+		// Consume the body to avoid open handles; content is irrelevant.
+		return res.text();
+	})
+	.then(() => done(0))
+	.catch(() => done(1));
+NODE
+}
+
+wait_for_port() {
+	local host=$1
+	local port=$2
+	local attempts=$3
+
+	for ((attempt = 1; attempt <= attempts; attempt++)); do
+		if node - "${host}" "${port}" << 'NODE'; then
+const net = require('node:net');
+const [host, port] = process.argv.slice(2);
+const socket = net.createConnection({ host, port: Number(port) });
+socket.setTimeout(500);
+
+socket.once('connect', () => {
+	socket.destroy();
+	process.exit(0);
+});
+
+const onFailure = () => {
+	socket.destroy();
+	process.exit(1);
+};
+
+socket.once('timeout', onFailure);
+socket.once('error', onFailure);
+NODE
+			return 0
+		fi
+
+		if ! kill -0 "${APPIUM_PID}" 2> /dev/null; then
+			echo "Appium process exited unexpectedly while waiting for port ${host}:${port}." >&2
+			return 1
+		fi
+
+		sleep 1
+	done
+
+	return 1
+}
+
+ensure_native_app() {
+	if [ "${PLATFORM:-}" != "Android" ] && [ "${PLATFORM:-}" != "iOS" ]; then
+		return 0
+	fi
+
+	if [ -n "${APPIUM_APP:-}" ]; then
+		return 0
+	fi
+
+	if is_remote_native_provider; then
+		return 0
+	fi
+
+	local script_dir
+	script_dir=$(
+		cd "$(dirname "${BASH_SOURCE[0]}")" > /dev/null 2>&1 && pwd
+	)
+
+	local helper="${script_dir}/ensure-native-app.js"
+
+	if [ ! -f "${helper}" ]; then
+		echo "Native app helper script not found at ${helper}" >&2
+
+		return 1
+	fi
+
+	local exports
+
+	if ! exports=$(node "${helper}"); then
+		echo "Failed to prepare Gametime ${PLATFORM} app from Bitrise." >&2
+		return 1
+	fi
+
+	if [ -n "${exports}" ]; then
+		eval "${exports}"
+	fi
+
+	return 0
+}
+
+configure_remote_native_app
+
+if ! ensure_native_app; then
+	exit 1
+fi
+
+if [ -n "${APPIUM_SERVER_URL:-}" ] || is_remote_native_provider; then
+	exec "$@"
+fi
+
+APP_BASE_PATH=$(ensure_leading_slash "${APPIUM_PATH}")
+STATUS_PATH=$(status_endpoint "${APP_BASE_PATH}")
+APP_BASE_URL="http://${APPIUM_HOST}:${APPIUM_PORT}${APP_BASE_PATH}"
+
+if check_existing_appium "${APPIUM_HOST}" "${APPIUM_PORT}" "${STATUS_PATH}"; then
+	if [ "${PLATFORM:-}" = "Android" ] \
+		&& [ -n "${APPIUM_ALLOW_INSECURE}" ] \
+		&& [ "${APPIUM_ALLOW_EXISTING_INSECURE:-}" != "1" ]; then
+		echo "Existing Appium server detected on ${APP_BASE_URL}, but Android network tests require --allow-insecure=${APPIUM_ALLOW_INSECURE}." >&2
+		echo "Stop the existing server so this script can start Appium with the required flag, or set APPIUM_ALLOW_EXISTING_INSECURE=1 after verifying the running server was started with that flag." >&2
+		exit 1
+	fi
+
+	echo "Reusing existing Appium server on ${APP_BASE_URL}" >&2
+	export APPIUM_SERVER_URL="${APP_BASE_URL}"
+	exec "$@"
+fi
+
+LOG_FILE=${APPIUM_LOG_FILE:-$(mktemp -t appium-log-XXXXXX)}
+
+APPIUM_BIN_DEFAULT=""
+
+if command -v appium > /dev/null 2>&1; then
+	APPIUM_BIN_DEFAULT=$(command -v appium)
+elif command -v npx > /dev/null 2>&1; then
+	APPIUM_BIN_DEFAULT="$(command -v npx) appium"
+fi
+
+APPIUM_BIN=${APPIUM_BIN:-$APPIUM_BIN_DEFAULT}
+
+if [ -z "${APPIUM_BIN}" ]; then
+	echo "Unable to locate Appium CLI. Install it (npm install appium) or set APPIUM_BIN." >&2
+	exit 1
+fi
+
+read -r -a APPIUM_COMMAND <<< "${APPIUM_BIN}"
+
+APPIUM_ARGS=(
+	--address "${APPIUM_HOST}"
+	--port "${APPIUM_PORT}"
+	--log-level "${APPIUM_LOG_LEVEL}"
+	--log-timestamp
+)
+
+if [ -n "${APPIUM_ALLOW_INSECURE}" ]; then
+	APPIUM_ARGS+=(--allow-insecure="${APPIUM_ALLOW_INSECURE}")
+fi
+
+if [ "${APP_BASE_PATH}" != "/" ]; then
+	APPIUM_ARGS+=(--base-path "${APP_BASE_PATH}")
+fi
+
+if [ -n "${APPIUM_SERVER_ARGS:-}" ]; then
+	EXTRA_ARGS=(${APPIUM_SERVER_ARGS})
+	APPIUM_ARGS+=("${EXTRA_ARGS[@]}")
+fi
+
+echo "Starting local Appium server on ${APPIUM_HOST}:${APPIUM_PORT}${APP_BASE_PATH}..." >&2
+"${APPIUM_COMMAND[@]}" "${APPIUM_ARGS[@]}" > "${LOG_FILE}" 2>&1 &
+APPIUM_PID=$!
+
+cleanup() {
+	if kill -0 "${APPIUM_PID}" 2> /dev/null; then
+		kill "${APPIUM_PID}" 2> /dev/null || true
+		wait "${APPIUM_PID}" 2> /dev/null || true
+	fi
+}
+
+trap cleanup EXIT
+
+if ! wait_for_port "${APPIUM_HOST}" "${APPIUM_PORT}" "${APPIUM_WAIT_ATTEMPTS}"; then
+	echo "Appium server did not become ready in time. Log output:" >&2
+	cat "${LOG_FILE}" >&2 || true
+	exit 1
+fi
+
+export APPIUM_SERVER_URL="http://${APPIUM_HOST}:${APPIUM_PORT}${APP_BASE_PATH}"
+
+"$@"
+status=$?
+
+if [ "${status}" -ne 0 ]; then
+	echo "Command failed with exit code ${status}. Appium log (${LOG_FILE}):" >&2
+	cat "${LOG_FILE}" >&2 || true
+	exit "${status}"
+fi
+
+echo "Appium log written to ${LOG_FILE}" >&2
+exit "${status}"

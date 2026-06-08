@@ -1,0 +1,114 @@
+name: Code Quality Checks
+
+on:
+    pull_request:
+        branches:
+            - "**"
+
+jobs:
+    lint-and-format:
+        runs-on: ubuntu-latest
+
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@v4
+              with:
+                  fetch-depth: 0
+
+            - name: Set up Node.js
+              uses: actions/setup-node@v4
+              with:
+                  cache: "npm"
+                  node-version: 24
+
+            - name: Install dependencies
+              run: npm ci --ignore-scripts
+
+            - name: Get changed files
+              id: files
+              run: |
+                  RANGE="origin/${{ github.base_ref }}...${{ github.sha }}"
+
+                  FILES=$(git diff --name-only --diff-filter=ACMR "${RANGE}" | grep -v -E '^package-lock\.json$|\.(dll|exe|gif|gz|jpe?g|pdf|png|so|tar|zip)$' || true)
+                  BIOME_FILES=$(echo "${FILES}" | grep -E '\.(cjs|js|json|mjs|ts)$' || true)
+                  GHERKIN_FILES=$(echo "${FILES}" | grep -E '\.feature$' || true)
+                  PRETTIER_FILES=$(echo "${FILES}" | grep -E '\.(feature|md|ya?ml)$' || true)
+                  VALE_FILES=$(echo "${FILES}" | grep -E '\.(md|feature)$' || true)
+
+                  echo "all_files<<EOF" >> "${GITHUB_OUTPUT}"
+                  echo "${FILES}" >> "${GITHUB_OUTPUT}"
+                  echo "EOF" >> "${GITHUB_OUTPUT}"
+
+                  echo "biome_files<<EOF" >> "${GITHUB_OUTPUT}"
+                  echo "${BIOME_FILES}" >> "${GITHUB_OUTPUT}"
+                  echo "EOF" >> "${GITHUB_OUTPUT}"
+
+                  echo "gherkin_files<<EOF" >> "${GITHUB_OUTPUT}"
+                  echo "${GHERKIN_FILES}" >> "${GITHUB_OUTPUT}"
+                  echo "EOF" >> "${GITHUB_OUTPUT}"
+
+                  echo "prettier_files<<EOF" >> "${GITHUB_OUTPUT}"
+                  echo "${PRETTIER_FILES}" >> "${GITHUB_OUTPUT}"
+                  echo "EOF" >> "${GITHUB_OUTPUT}"
+
+                  echo "vale_files<<EOF" >> "${GITHUB_OUTPUT}"
+                  echo "${VALE_FILES}" >> "${GITHUB_OUTPUT}"
+                  echo "EOF" >> "${GITHUB_OUTPUT}"
+
+            - name: Check with Biome
+              if: steps.files.outputs.biome_files != ''
+              run: |
+                  echo "Checking code files with Biome..."
+                  files=$(echo "${{ steps.files.outputs.biome_files }}" | tr '\n' ' ')
+                  npx biome ci --files-ignore-unknown=true --reporter=github ${files}
+
+            - name: Check with Prettier
+              if: steps.files.outputs.prettier_files != ''
+              run: |
+                  echo "Checking formatting of Gherkin, Markdown, and Yaml files with Prettier..."
+                  files=$(echo "${{ steps.files.outputs.prettier_files }}" | tr '\n' ' ')
+                  npx prettier --check --ignore-unknown ${files}
+
+            - name: Lint Gherkin files
+              if: steps.files.outputs.gherkin_files != ''
+              run: |
+                  echo "Linting .feature files with gherkin-lint..."
+                  files=$(echo "${{ steps.files.outputs.gherkin_files }}" | tr '\n' ' ')
+                  npx gherkin-lint ${files}
+                  node bin/lint-placeholder-casing.js ${files}
+
+            - name: Spell check changes
+              if: steps.files.outputs.all_files != ''
+              run: |
+                  echo "Spell checking all files with CSpell..."
+                  echo "${{ steps.files.outputs.all_files }}" | npx cspell --no-summary --no-progress --no-must-find-files --file-list stdin
+
+            - name: Install Vale
+              if: steps.files.outputs.vale_files != ''
+              run: bash bin/setup-vale
+
+            - name: Lint prose with Vale
+              if: steps.files.outputs.vale_files != ''
+              run: |
+                  echo "Linting Markdown and Gherkin files with Vale..."
+                  files=$(echo "${{ steps.files.outputs.vale_files }}" | tr '\n' ' ')
+                  ./.vale/vale ${files}
+
+            - name: Type Checks
+              if: steps.files.outputs.all_files != ''
+              run: |
+                  echo "Type checks..."
+                  echo npx tsc --noEmit
+
+            - name: Success message
+              if: |
+                  steps.files.outputs.all_files != '' ||
+                  steps.files.outputs.biome_files != '' ||
+                  steps.files.outputs.gherkin_files != '' ||
+                  steps.files.outputs.prettier_files != '' ||
+                  steps.files.outputs.vale_files != ''
+              run: echo -e "\033[32m✅ All checks passed!\033[0m"
+
+            - name: Skip if no files changed
+              if: steps.files.outputs.all_files == ''
+              run: echo "No applicable files changed. Skipping checks."

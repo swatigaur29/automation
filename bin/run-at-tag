@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+if [[ $# -lt 2 ]]; then
+	echo "Usage: ${0} <tag> <npm-script> [args...]" >&2
+	exit 1
+fi
+
+TAG="${1}"
+shift
+SCRIPT="${1}"
+shift
+ARGS=("$@")
+
+URL=$(git config --get remote.origin.url)
+
+if [[ -z "$URL" ]]; then
+	echo "Could not determine remote.origin.url" >&2
+	exit 1
+fi
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+git clone --depth 1 --branch "${TAG}" "${URL}" "${TMP}"
+cd "${TMP}"
+
+npm ci
+npm run "${SCRIPT}" -- "${ARGS[@]}"

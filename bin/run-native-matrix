@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+run_parallel() {
+	local cmd_android=$1
+	local cmd_ios=$2
+
+	eval "${cmd_android}" &
+	local pid_android=$!
+
+	eval "${cmd_ios}" &
+	local pid_ios=$!
+
+	local status_android=0
+	local status_ios=0
+
+	if ! wait "${pid_android}"; then
+		status_android=$?
+	fi
+
+	if ! wait "${pid_ios}"; then
+		status_ios=$?
+	fi
+
+	if [ "${status_android}" -ne 0 ]; then
+		echo "Android run failed with exit code ${status_android}" >&2
+	fi
+
+	if [ "${status_ios}" -ne 0 ]; then
+		echo "iOS run failed with exit code ${status_ios}" >&2
+	fi
+
+	if [ "${status_android}" -ne 0 ]; then
+		if [ "${status_ios}" -ne 0 ]; then
+			exit 1 # Both failed
+		else
+			exit "${status_android}"
+		fi
+	fi
+
+	if [ "${status_ios}" -ne 0 ]; then
+		exit "${status_ios}"
+	fi
+}
+
+MODE=${NATIVE_MATRIX_MODE:-test}
+
+case "${MODE}" in
+	demo)
+		CMD_ANDROID="npm run demo:native:android"
+		CMD_IOS="npm run demo:native:ios"
+		;;
+	*)
+		CMD_ANDROID="npm run test:native:android"
+		CMD_IOS="npm run test:native:ios"
+		;;
+esac
+
+if [ -n "${APPIUM_SERVER_URL:-}" ]; then
+	run_parallel "${CMD_ANDROID}" "${CMD_IOS}"
+	exit 0
+fi
+
+ANDROID_PORT=${APPIUM_PORT_ANDROID:-4723}
+IOS_PORT=${APPIUM_PORT_IOS:-4725}
+
+run_parallel "APPIUM_PORT=${ANDROID_PORT} PLATFORM=Android ${CMD_ANDROID}" "APPIUM_PORT=${IOS_PORT} PLATFORM=iOS ${CMD_IOS}"

@@ -1,0 +1,36 @@
+name: setup-common
+description: Checkout ref, setup Node/Java, install deps
+inputs:
+    ref:
+        description: Git ref to checkout
+        required: false
+    node-version:
+        description: Node.js version
+        required: true
+    java-version:
+        description: Java version
+        required: true
+    install-deps:
+        description: Run npm ci
+        required: false
+        default: "true"
+runs:
+    using: composite
+    steps:
+        - name: Checkout
+          uses: actions/checkout@v4
+          with:
+              ref: ${{ inputs.ref }}
+        - name: Setup Node
+          uses: actions/setup-node@v4
+          with:
+              node-version: ${{ inputs["node-version"] }}
+        - name: Setup Java (for Allure CLI)
+          uses: actions/setup-java@v4
+          with:
+              distribution: temurin
+              java-version: ${{ inputs["java-version"] }}
+        - name: Install deps
+          if: ${{ inputs["install-deps"] == 'true' }}
+          shell: bash
+          run: npm ci

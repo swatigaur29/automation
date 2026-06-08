@@ -1,0 +1,15 @@
+{
+	"appium:appActivity": "com.example.app.MainActivity",
+	"appium:appPackage": "com.example.app.beta",
+	"appium:appWaitActivity": "com.example.app.MainActivity",
+	"appium:appWaitDuration": 60000,
+	"appium:autoGrantPermissions": true,
+	"appium:automationName": "UiAutomator2",
+	"appium:avd": "Pixel_9_Pro_API_36",
+	"appium:deviceName": "Android Emulator",
+	"appium:fullReset": true,
+	"appium:newCommandTimeout": 180,
+	"appium:platformVersion": "16",
+	"appium:skipDeviceInitialization": true,
+	"platformName": "Android"
+}

@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SURFACE="${QA_RUN_SURFACE:-}"
+TAGS="${QA_RUN_TAGS:-${TAGS:-}}"
+RESULTS_DIR="${QA_RUN_RESULTS_DIR:-${ALLURE_RESULTS_DIR:-reports/results}}"
+PARALLEL="${QA_RUN_PARALLEL:-}"
+TARGET_ENV="${QA_RUN_TARGET_ENV:-}"
+SOURCE_REF="${QA_RUN_SOURCE_REF:-}"
+SOURCE_SHA="${QA_RUN_SOURCE_SHA:-}"
+REPORT_S3_BUCKET="${QA_RUN_REPORT_S3_BUCKET:-${S3_BUCKET:-}}"
+REPORT_S3_PREFIX="${QA_RUN_REPORT_S3_PREFIX:-${S3_PREFIX:-}}"
+
+while [[ $# -gt 0 ]]; do
+	case "$1" in
+		--surface)
+			SURFACE="$2"
+			shift 2
+			;;
+		--tags)
+			TAGS="$2"
+			shift 2
+			;;
+		--results-dir)
+			RESULTS_DIR="$2"
+			shift 2
+			;;
+		--parallel)
+			PARALLEL="$2"
+			shift 2
+			;;
+		--target-env)
+			TARGET_ENV="$2"
+			shift 2
+			;;
+		--source-ref)
+			SOURCE_REF="$2"
+			shift 2
+			;;
+		--source-sha)
+			SOURCE_SHA="$2"
+			shift 2
+			;;
+		--browser)
+			export BROWSER="$2"
+			shift 2
+			;;
+		--form-factor)
+			export WEB_FORM_FACTOR="$2"
+			shift 2
+			;;
+		--web-device)
+			export WEB_DEVICE="$2"
+			shift 2
+			;;
+		--platform)
+			export PLATFORM="$2"
+			shift 2
+			;;
+		--device)
+			export APPIUM_DEVICE_NAME="$2"
+			shift 2
+			;;
+		--os-version)
+			export APPIUM_PLATFORM_VERSION="$2"
+			shift 2
+			;;
+		--report-s3-bucket)
+			REPORT_S3_BUCKET="$2"
+			shift 2
+			;;
+		--report-s3-prefix)
+			REPORT_S3_PREFIX="$2"
+			shift 2
+			;;
+		--help | -h)
+			cat << 'USAGE'
+Usage: bin/qa-run --surface web|native --tags <expression> [options]
+
+Runs the QA Cucumber suite through a scheduler-neutral contract. GitHub Actions,
+EKS Jobs, Fargate tasks, and local shells should call this entrypoint instead of
+embedding Cucumber command lines.
+
+Options:
+  --surface web|native
+  --tags <cucumber tag expression>
+  --results-dir <path>
+  --parallel <workers>
+  --target-env <environment name>
+  --source-ref <git ref>
+  --source-sha <git sha>
+  --browser <chromium|firefox|webkit>
+  --form-factor <desktop|mobile>
+  --web-device <Playwright device name>
+  --platform <Android|iOS>
+  --device <native device name>
+  --os-version <native OS version>
+  --report-s3-bucket <bucket>
+  --report-s3-prefix <prefix>
+USAGE
+			exit 0
+			;;
+		*)
+			echo "Unknown qa-run option: $1" >&2
+			exit 2
+			;;
+	esac
+done
+
+if [[ -z "${SURFACE}" ]]; then
+	echo "qa-run requires --surface or QA_RUN_SURFACE." >&2
+	exit 2
+fi
+
+if [[ -z "${TAGS}" ]]; then
+	echo "qa-run requires --tags, QA_RUN_TAGS, or TAGS." >&2
+	exit 2
+fi
+
+export ALLURE_RESULTS_DIR="${RESULTS_DIR}"
+export QA_RUN_TARGET_ENV="${TARGET_ENV}"
+export QA_RUN_SOURCE_REF="${SOURCE_REF}"
+export QA_RUN_SOURCE_SHA="${SOURCE_SHA}"
+
+run_status=0
+
+case "${SURFACE}" in
+	web)
+		export PLATFORM=web
+		npx cucumber-js --config cucumber.config.cjs --tags "${TAGS}" --parallel "${PARALLEL:-4}" || run_status=$?
+		;;
+	native)
+		node bin/run-with-report.js ./bin/run-with-appium npx cucumber-js --config cucumber.config.cjs --tags "${TAGS}" --parallel "${PARALLEL:-1}" || run_status=$?
+		;;
+	*)
+		echo "Unsupported qa-run surface: ${SURFACE}" >&2
+		exit 2
+		;;
+esac
+
+if [[ -n "${REPORT_S3_BUCKET}" && -n "${REPORT_S3_PREFIX}" ]]; then
+	S3_BUCKET="${REPORT_S3_BUCKET}" S3_PREFIX="${REPORT_S3_PREFIX}" npm run -s report:publish || true
+else
+	echo "Skipping S3 report publish; QA_RUN_REPORT_S3_BUCKET/S3_BUCKET and QA_RUN_REPORT_S3_PREFIX/S3_PREFIX are not both set." >&2
+fi
+
+exit "${run_status}"

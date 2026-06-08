@@ -1,0 +1,153 @@
+{
+	"$schema": "https://biomejs.dev/schemas/2.4.10/schema.json",
+	"assist": {
+		"actions": {
+			"source": {
+				"organizeImports": "on",
+				"useSortedAttributes": "on",
+				"useSortedKeys": "on",
+				"useSortedProperties": "on"
+			}
+		},
+		"enabled": true
+	},
+	"files": {
+		"ignoreUnknown": true,
+		"includes": [
+			"**",
+			"!.agent-dispatch/**/*",
+			"!.claude/**/*",
+			"!.git/**/*",
+			"!.vale/Microsoft/*",
+			"!.vale/styles/**/*",
+			"!*.ini",
+			"!builds/**/*",
+			"!node_modules/**/*",
+			"!package-lock.json",
+			"!reports/**/*",
+			"!tmp/**/*"
+		]
+	},
+	"formatter": {
+		"enabled": true,
+		"indentStyle": "tab"
+	},
+	"javascript": {
+		"formatter": {
+			"quoteStyle": "single"
+		}
+	},
+	"json": {
+		"formatter": {
+			"enabled": true
+		}
+	},
+	"linter": {
+		"enabled": true,
+		"rules": {
+			"a11y": {
+				"noNoninteractiveElementInteractions": "error"
+			},
+			"complexity": {
+				"noExcessiveCognitiveComplexity": "error",
+				"noExcessiveLinesPerFunction": "error"
+			},
+			"correctness": {
+				"noUndeclaredVariables": "error",
+				"useHookAtTopLevel": "error",
+				"useImageSize": "error",
+				"useJsxKeyInIterable": "error"
+			},
+			"nursery": {
+				"noShadow": "error",
+				"noUnnecessaryConditions": "error"
+			},
+			"performance": {
+				"noBarrelFile": "error",
+				"noNamespaceImport": "error",
+				"noReExportAll": "error"
+			},
+			"recommended": true,
+			"security": {
+				"noSecrets": "error"
+			},
+			"style": {
+				"noCommonJs": "error",
+				"noDefaultExport": "error",
+				"noEnum": "error",
+				"noMagicNumbers": "error",
+				"noNestedTernary": "error",
+				"noParameterAssign": "error",
+				"noProcessEnv": "error",
+				"useForOf": "warn"
+			},
+			"suspicious": {
+				"noAlert": "error",
+				"noEmptyBlockStatements": "error",
+				"noImportCycles": "error",
+				"noNonNullAssertedOptionalChain": "error",
+				"noUnassignedVariables": "error",
+				"useAwait": "error",
+				"useGuardForIn": "error"
+			}
+		}
+	},
+	"overrides": [
+		{
+			"includes": [
+				"**/*.config.{cjs,js,mjs,ts}",
+				"**/*.*rc.{cjs,js,mjs,ts}",
+				".*rc.{cjs,js,mjs,ts}"
+			],
+			"linter": {
+				"rules": {
+					"style": {
+						"noDefaultExport": "off"
+					}
+				}
+			}
+		},
+		{
+			"includes": ["**/*.config.cjs", "**/*.*rc.cjs", ".*rc.cjs"],
+			"linter": {
+				"rules": {
+					"style": {
+						"noCommonJs": "off"
+					}
+				}
+			}
+		},
+		{
+			"includes": [
+				"**/*.config.{cjs,js,mjs,ts}",
+				"**/bin/**",
+				"**/config.{cjs,js,mjs,ts}"
+			],
+			"linter": {
+				"rules": {
+					"style": {
+						"noProcessEnv": "off"
+					}
+				}
+			}
+		},
+		{
+			"includes": ["**/*.steps.{cjs,js,mjs,ts}"],
+			"linter": {
+				"rules": {
+					"complexity": {
+						"useArrowFunction": "off"
+					},
+					"suspicious": {
+						"noTemplateCurlyInString": "off"
+					}
+				}
+			}
+		}
+	],
+	"vcs": {
+		"clientKind": "git",
+		"enabled": false,
+		"useIgnoreFile": false
+	}
+}

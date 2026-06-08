@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -e
+
+if [ "${CI}" = "true" ]; then
+	echo "⚙️ Skipping setup-node in CI environment"
+	exit 0
+fi
+
+export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+
+if [ -s "${NVM_DIR}/nvm.sh" ]; then
+	. "${NVM_DIR}/nvm.sh"
+else
+	echo "❌ nvm not found at ${NVM_DIR}"
+	exit 1
+fi
+
+target_version=$(grep '"node":' package.json | sed -E 's/.*"node": *"([^"]+)".*/\1/' | sed 's/[>=<^~ ]//g')
+current_version="$(node -v || echo "v0.0.0")"
+
+if [ -z "${target_version}" ]; then
+	echo "❌ No Node target_version found in package.json > engines"
+	exit 1
+fi
+
+if [ -f .nvmrc ] && [ "$(cat .nvmrc 2> /dev/null || echo '')" != "${target_version}" ]; then
+	echo "⚠️  Overwriting existing .nvmrc ($(cat .nvmrc)) with ${target_version}"
+fi
+
+echo "${target_version}" > .nvmrc
+echo "📝 Wrote .nvmrc with Node version ${target_version}"
+
+if [ "${current_version}" = "v${target_version}" ]; then
+	echo "✅ Using Node ${current_version}"
+	exit 0
+fi
+
+echo "📦 Using Node version from package.json engines: ${target_version}"
+
+if ! nvm ls "${target_version}" > /dev/null 2>&1; then
+	echo "⬇️	Installing Node ${target_version}..."
+	nvm install "${target_version}"
+fi
+
+echo "✅ Switching to Node ${target_version}..."
+nvm use "${target_version}"

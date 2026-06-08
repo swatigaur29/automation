@@ -1,0 +1,13 @@
+version: "3.8"
+
+services:
+    mailhog:
+        image: mailhog/mailhog:v1.0.1
+        container_name: qa-mailhog
+        restart: unless-stopped
+        ports:
+            - "1025:1025" # SMTP
+            - "8025:8025" # Web UI/API
+        environment:
+            - MH_UI_WEB_PATH=/
+        # No volumes required; ephemeral storage is fine for tests

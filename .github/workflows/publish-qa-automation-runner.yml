@@ -1,0 +1,42 @@
+name: Publish QA Automation Runner
+
+on:
+    workflow_dispatch:
+
+    push:
+        branches:
+            - main
+        paths:
+            - Dockerfile.qa-automation-runner
+            - .github/workflows/publish-qa-automation-runner.yml
+
+permissions:
+    contents: read
+    packages: write
+
+env:
+    IMAGE_NAME: ghcr.io/your-org/new-qa-automation/qa-automation-runner
+
+jobs:
+    publish:
+        runs-on: ubuntu-latest
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v4
+
+            - name: Log in to GHCR
+              uses: docker/login-action@v3
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+
+            - name: Build and push runner image
+              uses: docker/build-push-action@v6
+              with:
+                  context: .
+                  file: Dockerfile.qa-automation-runner
+                  push: true
+                  tags: |
+                      ${{ env.IMAGE_NAME }}:latest
+                      ${{ env.IMAGE_NAME }}:${{ github.sha }}

@@ -1,0 +1,275 @@
+name: QA Matrix
+
+on:
+    pull_request:
+        paths:
+            - ".github/actions/run-cucumber/action.yml"
+            - ".github/workflows/qa-matrix.yml"
+            - "cucumber.config.cjs"
+            - "features/shared/**/*.feature"
+            - "package.json"
+            - "steps/api/**"
+            - "support/api/**"
+
+    workflow_dispatch:
+        inputs:
+            git_tag:
+                description: Git tag or ref to checkout
+                required: false
+
+            web_version:
+                description: Web app version like 2025.10.2 (maps to tag web-v{version})
+                required: false
+
+            native_version:
+                description: Native app version like 2025.10.2 (maps to tag native-v{version})
+                required: false
+
+            tags:
+                description: Cucumber tag expression (for example, @smoke)
+                required: false
+                default: "@smoke"
+
+    repository_dispatch:
+        types: [api-release, web-release, native-release]
+
+jobs:
+    api:
+        if: ${{ vars.API_TESTS_ENABLED == 'true' && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'repository_dispatch' && github.event.action == 'api-release')) }}
+        runs-on: ubuntu-latest
+        env:
+            CI: true
+            INBOX_DRIVER: fastmail
+            FASTMAIL_API_TOKEN: ${{ secrets.FASTMAIL_API_TOKEN }}
+
+        steps:
+            - name: Common setup (checkout + Node + Java + deps)
+              uses: ./.github/actions/setup-common
+              with:
+                  ref: ${{ github.event.inputs.git_tag || github.ref }}
+                  node-version: 22
+                  java-version: "17"
+                  install-deps: true
+
+            - name: Run Cucumber (API)
+              uses: ./.github/actions/run-cucumber
+              with:
+                  platform: web
+                  results-dir: reports/results
+                  tags: ${{ github.event_name == 'schedule' && '@api and @automation' || github.event.inputs.tags && format('@api and @automation and ({0})', github.event.inputs.tags) || github.event.client_payload.api_tags && format('@api and @automation and ({0})', github.event.client_payload.api_tags) || github.event.client_payload.tags && format('@api and @automation and ({0})', github.event.client_payload.tags) || '@api and @smoke and @automation' }}
+                  parallel: 4
+
+            - name: Upload allure results (api)
+              uses: actions/upload-artifact@v4
+              with:
+                  name: api
+                  path: reports/results
+                  if-no-files-found: ignore
+
+    web:
+        if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'repository_dispatch' && github.event.action == 'web-release') }}
+        runs-on: ubuntu-latest
+        env:
+            WEB_VERSION: ${{ github.event.client_payload.web_version || github.event.inputs.web_version || '' }}
+            INBOX_DRIVER: fastmail
+            FASTMAIL_API_TOKEN: ${{ secrets.FASTMAIL_API_TOKEN }}
+
+        strategy:
+            fail-fast: false
+            matrix:
+                browser: [chromium, firefox, webkit]
+                formFactor: [desktop, mobile]
+
+        steps:
+            - name: Checkout workflow repo
+              uses: actions/checkout@v4
+
+            - name: Common setup (checkout + Node + Java + deps)
+              uses: ./.github/actions/setup-common
+              with:
+                  ref: ${{ github.event.client_payload.web_version && format('refs/tags/web-v{0}', github.event.client_payload.web_version) || github.event.inputs.web_version && format('refs/tags/web-v{0}', github.event.inputs.web_version) || github.event.inputs.git_tag || github.ref }}
+                  node-version: 22
+                  java-version: "17"
+                  install-deps: true
+
+            - name: Install Playwright browsers and OS deps
+              uses: ./.github/actions/setup-playwright
+              with:
+                  install-os-deps: true
+
+            - name: Run Cucumber (web)
+              uses: ./.github/actions/run-cucumber
+              with:
+                  platform: web
+                  browser: ${{ matrix.browser }}
+                  form-factor: ${{ matrix.formFactor }}
+                  web-device: ${{ matrix.formFactor == 'mobile' && matrix.browser == 'webkit' && 'iPhone 13' || matrix.formFactor == 'mobile' && 'Pixel 5' || '' }}
+                  results-dir: reports/results
+                  tags: ${{ github.event_name == 'schedule' && '@e2e and not @manual' || github.event.inputs.tags || github.event.client_payload.tags || '@smoke and not @manual' }}
+                  parallel: 4
+                  # additional-env can be provided as multiline KEY=VALUE pairs if ever needed
+
+            - name: Upload allure results (web shard)
+              uses: actions/upload-artifact@v4
+              with:
+                  name: web-${{ matrix.browser }}-${{ matrix.formFactor }}
+                  path: reports/results
+                  if-no-files-found: ignore
+                  retention-days: 14
+
+    android-native:
+        if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'repository_dispatch' && github.event.action == 'native-release') }}
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        env:
+            CI: true
+            FASTMAIL_API_TOKEN: ${{ secrets.FASTMAIL_API_TOKEN }}
+            INBOX_DRIVER: fastmail
+            NATIVE_VERSION: ${{ github.event.client_payload.native_version || github.event.inputs.native_version || '' }}
+        strategy:
+            fail-fast: false
+            matrix:
+                api-level: [34, 35, 36]
+        steps:
+            - name: Checkout workflow repo
+              uses: actions/checkout@v4
+
+            - name: Common setup (checkout + Node + Java + deps)
+              uses: ./.github/actions/setup-common
+              with:
+                  ref: ${{ github.event.client_payload.native_version && format('refs/tags/native-v{0}', github.event.client_payload.native_version) || github.event.inputs.native_version && format('refs/tags/native-v{0}', github.event.inputs.native_version) || github.event.inputs.git_tag || github.ref }}
+                  node-version: 22
+                  java-version: "17"
+                  install-deps: true
+
+            - name: Run Android tests
+              uses: ./.github/actions/setup-appium-android
+              with:
+                  api-level: ${{ matrix.api-level }}
+                  tags: ${{ github.event_name == 'schedule' && '@e2e and not @manual' || github.event.inputs.tags || github.event.client_payload.tags || '@smoke and not @manual' }}
+
+            - name: Upload allure results (android-native)
+              uses: actions/upload-artifact@v4
+              with:
+                  name: native-android-${{ matrix.api-level }}
+                  path: reports/results
+                  if-no-files-found: ignore
+                  retention-days: 14
+
+    ios-native:
+        if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'repository_dispatch' && github.event.action == 'native-release') }}
+        runs-on: macos-latest
+        timeout-minutes: 30
+        env:
+            CI: true
+            FASTMAIL_API_TOKEN: ${{ secrets.FASTMAIL_API_TOKEN }}
+            INBOX_DRIVER: fastmail
+            NATIVE_VERSION: ${{ github.event.client_payload.native_version || github.event.inputs.native_version || '' }}
+        strategy:
+            fail-fast: false
+            matrix:
+                os-version: [17, 18, 26]
+        steps:
+            - name: Checkout workflow repo
+              uses: actions/checkout@v4
+
+            - name: Common setup (checkout + Node + Java + deps)
+              uses: ./.github/actions/setup-common
+              with:
+                  ref: ${{ github.event.client_payload.native_version && format('refs/tags/native-v{0}', github.event.client_payload.native_version) || github.event.inputs.native_version && format('refs/tags/native-v{0}', github.event.inputs.native_version) || github.event.inputs.git_tag || github.ref }}
+                  node-version: 22
+                  java-version: "17"
+                  install-deps: true
+
+            - name: Run iOS tests
+              uses: ./.github/actions/setup-appium-ios
+              with:
+                  os-version: ${{ matrix.os-version }}
+                  tags: ${{ github.event_name == 'schedule' && '@e2e and not @manual' || github.event.inputs.tags || github.event.client_payload.tags || '@smoke and not @manual' }}
+
+            - name: Upload allure results (ios-native)
+              uses: actions/upload-artifact@v4
+              with:
+                  name: native-ios-${{ matrix.os-version }}
+                  path: reports/results
+                  if-no-files-found: ignore
+                  retention-days: 14
+
+    publish-api:
+        needs: [api]
+        if: ${{ always() && vars.API_TESTS_ENABLED == 'true' && needs.api.result != 'skipped' && !cancelled() }}
+        runs-on: ubuntu-latest
+        env:
+            AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+            AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+
+        steps:
+            - name: Checkout (required for local composite actions)
+              if: ${{ env.AWS_ACCESS_KEY_ID != '' && env.AWS_SECRET_ACCESS_KEY != '' }}
+              uses: actions/checkout@v4
+              with:
+                  fetch-depth: 0
+
+            - name: Download API results
+              if: ${{ env.AWS_ACCESS_KEY_ID != '' && env.AWS_SECRET_ACCESS_KEY != '' }}
+              uses: actions/download-artifact@v4
+              with:
+                  name: api
+                  path: reports/results
+
+            - name: Compute timestamp
+              if: ${{ env.AWS_ACCESS_KEY_ID != '' && env.AWS_SECRET_ACCESS_KEY != '' }}
+              id: ts
+              shell: bash
+              run: echo "ts=$(date -u +%Y%m%d-%H%M%S)" >> $GITHUB_OUTPUT
+
+            - name: Publish report to S3 (api)
+              if: ${{ env.AWS_ACCESS_KEY_ID != '' && env.AWS_SECRET_ACCESS_KEY != '' }}
+              uses: ./.github/actions/publish-report
+              with:
+                  s3-bucket: qa-test-reports
+                  s3-prefix: automation/api/${{ steps.ts.outputs.ts }}
+                  git-tag: ${{ github.ref_name }}
+
+    publish-all:
+        needs: [web, android-native, ios-native]
+        if: ${{ always() && (needs.web.result == 'success' || needs['android-native'].result == 'success' || needs['ios-native'].result == 'success') }}
+        runs-on: ubuntu-latest
+        env:
+            AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+            AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+
+        steps:
+            - name: Checkout (required for local composite actions)
+              if: ${{ env.AWS_ACCESS_KEY_ID != '' && env.AWS_SECRET_ACCESS_KEY != '' }}
+              uses: actions/checkout@v4
+              with:
+                  fetch-depth: 0
+
+            - name: Download all artifacts (web + native)
+              if: ${{ env.AWS_ACCESS_KEY_ID != '' && env.AWS_SECRET_ACCESS_KEY != '' }}
+              uses: actions/download-artifact@v4
+              with:
+                  path: downloaded
+
+            - name: Merge Allure result shards (all)
+              if: ${{ env.AWS_ACCESS_KEY_ID != '' && env.AWS_SECRET_ACCESS_KEY != '' }}
+              shell: bash
+              run: |
+                  mkdir -p reports/results
+                  # copy every nested `results` dir into the merged dir
+                  find downloaded -type d -name 'results' -print0 | xargs -0 -I{} cp -R {}/* reports/results/ || true
+
+            - name: Compute timestamp
+              if: ${{ env.AWS_ACCESS_KEY_ID != '' && env.AWS_SECRET_ACCESS_KEY != '' }}
+              id: ts
+              shell: bash
+              run: echo "ts=$(date -u +%Y%m%d-%H%M%S)" >> $GITHUB_OUTPUT
+
+            - name: Publish report to S3 (all)
+              if: ${{ env.AWS_ACCESS_KEY_ID != '' && env.AWS_SECRET_ACCESS_KEY != '' }}
+              uses: ./.github/actions/publish-report
+              with:
+                  s3-bucket: qa-test-reports
+                  s3-prefix: automation/merged/${{ steps.ts.outputs.ts }}
+                  git-tag: ${{ github.ref_name }}

@@ -1,0 +1,10 @@
+{
+	"appium:automationName": "XCUITest",
+	"appium:deviceName": "iPhone 15",
+	"appium:newCommandTimeout": 180,
+	"appium:noReset": false,
+	"appium:platformVersion": "26",
+	"appium:wdaConnectionRetryTimeout": 180000,
+	"appium:wdaLaunchTimeout": 180000,
+	"platformName": "iOS"
+}

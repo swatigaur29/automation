@@ -1,0 +1,1 @@
+../../.agents/agents/qa-review-typescript-agent.md

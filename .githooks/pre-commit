@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+
+set -uo pipefail
+
+echo -e "\033[36mRunning pre-commit hooks\033[0m"
+
+# Check if we're inside a git repository
+if ! git rev-parse --git-dir > /dev/null 2>&1; then
+	echo -e "\033[31m❌ Not inside a git repository\033[0m"
+	exit 1
+fi
+
+# Check if npx and cspell are available
+if ! command -v npx > /dev/null; then
+	echo -e "\033[31m❌ npx is not installed or not in PATH\033[0m"
+	exit 1
+fi
+
+if ! npx --no cspell --version > /dev/null 2>&1; then
+	echo -e "\033[31m❌ cspell is not installed. Try: npm install --save-dev cspell\033[0m"
+	exit 1
+fi
+
+# Check if Vale is available
+if [ ! -x .vale/vale ]; then
+	echo -e "\033[31m❌ Vale binary not found at .vale/vale. Did you run postinstall?\033[0m"
+	exit 1
+fi
+
+# Get staged files and filter out binary junk
+staged=$(git diff --cached --name-only --diff-filter=ACMR | grep -v -E '^package-lock\.json$|\.(dll|exe|gif|gz|jpe?g|pdf|png|so|tar|zip)$' || true)
+
+if [[ -z "${staged}" ]]; then
+	echo "No staged files to check"
+	exit 0
+fi
+
+echo "🔤 Running spell check with CSpell..."
+cspell_status=0
+echo "${staged}" | npx cspell --no-summary --no-progress --no-must-find-files --file-list stdin || cspell_status=$?
+
+vale_status=0
+vale_files=$(echo "${staged}" | grep -E '\.(md|feature)$' | tr '\n' ' ')
+
+if [[ -n "${vale_files}" ]]; then
+	echo "📘 Running prose lint with Vale..."
+	.vale/vale ${vale_files} || vale_status=$?
+else
+	echo "No Markdown or feature files to check with Vale"
+fi
+
+if [[ "$cspell_status" -ne 0 || "$vale_status" -ne 0 ]]; then
+	echo -e "\033[31m❌ Pre-commit checks failed:\033[0m"
+
+	if [[ "$cspell_status" -ne 0 ]]; then
+		echo " - Spell check failed"
+	fi
+
+	if [[ "$vale_status" -ne 0 ]]; then
+		echo " - Vale lint failed"
+	fi
+
+	exit 1
+fi
+
+echo -e "\033[32m✅ Pre-commit checks passed!\033[0m"
+exit 0

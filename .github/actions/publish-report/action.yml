@@ -1,0 +1,22 @@
+name: publish-report
+description: Publish Allure report to S3 via existing script
+inputs:
+    s3-bucket:
+        description: S3 bucket name
+        required: true
+    s3-prefix:
+        description: S3 key prefix
+        required: true
+    git-tag:
+        description: Git tag/ref name for report metadata
+        required: true
+runs:
+    using: composite
+    steps:
+        - name: Publish report
+          shell: bash
+          env:
+              S3_BUCKET: ${{ inputs["s3-bucket"] }}
+              S3_PREFIX: ${{ inputs["s3-prefix"] }}
+              GIT_TAG: ${{ inputs["git-tag"] }}
+          run: bash bin/publish-report

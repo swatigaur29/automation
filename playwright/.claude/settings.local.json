@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(rmdir /Users/swatigaur/playwright-bdd-pom/steps)",
+      "Bash(mkdir -p /Users/swatigaur/playwright-bdd-pom/features/step_definitions /Users/swatigaur/playwright-bdd-pom/features/support)",
+      "Read(//Users/swatigaur/playwright-bdd-pom/**)",
+      "Bash(npm install *)"
+    ]
+  }
+}

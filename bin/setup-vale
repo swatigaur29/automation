@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+vale_version="3.12.0"
+vale_dir=".vale"
+binary_path="${vale_dir}/vale"
+styles_dir="${vale_dir}/styles"
+
+mkdir -p "${vale_dir}"
+mkdir -p "${styles_dir}"
+
+uname_out="$(uname -s)"
+arch_out="$(uname -m)"
+
+# Detect OS
+case "${uname_out}" in
+	Linux*)
+		os="Linux"
+		;;
+	Darwin*)
+		os="macOS"
+		;;
+	MINGW* | MSYS* | CYGWIN*)
+		os="Windows"
+		;;
+	*)
+		echo "❌ Unsupported OS: ${uname_out}"
+		exit 1
+		;;
+esac
+
+# Detect Architecture
+case "${arch_out}" in
+	x86_64)
+		arch="64-bit"
+		;;
+	arm64 | aarch64)
+		arch="arm64"
+		;;
+	*)
+		echo "❌ Unsupported architecture: ${arch_out}"
+		exit 1
+		;;
+esac
+
+platform="${os}_${arch}"
+archive="vale_${vale_version}_${platform}.tar.gz"
+download_url="https://github.com/errata-ai/vale/releases/download/v${vale_version}/${archive}"
+
+# Download binary
+if [ ! -f "${binary_path}" ]; then
+	echo "⬇️  Downloading Vale ${vale_version} for ${platform}..."
+	tmp_dir=$(mktemp -d)
+
+	curl -fsSL "${download_url}" -o "${tmp_dir}/${archive}"
+	tar -xzf "${tmp_dir}/${archive}" -C "${tmp_dir}"
+	mv "${tmp_dir}/vale" "${binary_path}"
+	chmod +x "${binary_path}"
+	rm -rf "${tmp_dir}"
+else
+	echo "✅ Vale is already installed at ${binary_path}"
+fi
+
+echo "📚 Checking Vale styles..."
+
+${binary_path} sync

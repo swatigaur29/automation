@@ -1,0 +1,5 @@
+node_modules/**
+.agent-dispatch/**
+.git/**
+features/**/test.feature
+tmp/**

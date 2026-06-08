@@ -1,0 +1,125 @@
+name: Native Nightly QA
+
+on:
+    workflow_dispatch:
+        inputs:
+            git_tag:
+                description: Git tag or ref to checkout
+                required: false
+
+            tags:
+                description: Cucumber tag expression
+                required: false
+                default: "@e2e and @native"
+
+    # Re-enable after BrowserStack app refs and native-nightly-qa secrets are ready.
+    # schedule:
+    #     - cron: "30 6 * * *"
+
+permissions:
+    contents: read
+
+jobs:
+    native-nightly:
+        name: Native nightly (${{ matrix.platform }})
+        runs-on: ubuntu-latest
+        environment: native-nightly-qa
+        timeout-minutes: 45
+        env:
+            ALLURE_RESULTS_DIR: reports/results
+            APPIUM_DEVICE_NAME: ${{ matrix.device }}
+            APPIUM_PLATFORM_VERSION: ${{ matrix.os-version }}
+            BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
+            BROWSERSTACK_ANDROID_APP_ID: ${{ secrets.BROWSERSTACK_ANDROID_APP_ID }}
+            BROWSERSTACK_IOS_APP_ID: ${{ secrets.BROWSERSTACK_IOS_APP_ID }}
+            BROWSERSTACK_BUILD_NAME: native-nightly-${{ github.run_number }}
+            BROWSERSTACK_PROJECT_NAME: Client QA Automation
+            BROWSERSTACK_SESSION_NAME: native-nightly-${{ matrix.platform }}-${{ github.run_attempt }}
+            BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
+            CI: true
+            FASTMAIL_API_TOKEN: ${{ secrets.FASTMAIL_API_TOKEN }}
+            INBOX_DRIVER: fastmail
+            NATIVE_REMOTE_PROVIDER: browserstack
+            PLATFORM: ${{ matrix.platform }}
+            QA_RUN_REPORT_S3_BUCKET: ${{ vars.QA_REPORTS_S3_BUCKET }}
+            QA_RUN_REPORT_S3_PREFIX: nightly/native/${{ github.run_id }}/${{ matrix.platform }}
+            TAGS: ${{ github.event.inputs.tags || '@e2e and @native' }}
+
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - platform: Android
+                      artifact-name: native-nightly-android
+                      device: Google Pixel 8
+                      os-version: "14.0"
+                    - platform: iOS
+                      artifact-name: native-nightly-ios
+                      device: iPhone 15
+                      os-version: "17"
+
+        steps:
+            - name: Validate native remote environment
+              shell: bash
+              run: |
+                  set -euo pipefail
+
+                  missing=()
+
+                  [[ -n "${BROWSERSTACK_USERNAME}" ]] || missing+=(BROWSERSTACK_USERNAME)
+                  [[ -n "${BROWSERSTACK_ACCESS_KEY}" ]] || missing+=(BROWSERSTACK_ACCESS_KEY)
+                  if [[ "${INBOX_DRIVER}" == "fastmail" ]]; then
+                    [[ -n "${FASTMAIL_API_TOKEN}" ]] || missing+=(FASTMAIL_API_TOKEN)
+                  fi
+
+                  case "${PLATFORM}" in
+                    Android)
+                      [[ -n "${BROWSERSTACK_ANDROID_APP_ID}" ]] || missing+=(BROWSERSTACK_ANDROID_APP_ID)
+                      ;;
+                    iOS)
+                      [[ -n "${BROWSERSTACK_IOS_APP_ID}" ]] || missing+=(BROWSERSTACK_IOS_APP_ID)
+                      ;;
+                    *)
+                      missing+=(PLATFORM)
+                      ;;
+                  esac
+
+                  if (( ${#missing[@]} > 0 )); then
+                    printf 'Missing native-nightly-qa secret: %s\n' "${missing[@]}" >&2
+                    exit 1
+                  fi
+
+            - name: Checkout workflow repo
+              uses: actions/checkout@v4
+
+            - name: Common setup (checkout + Node + Java + deps)
+              uses: ./.github/actions/setup-common
+              with:
+                  ref: ${{ github.event.inputs.git_tag || github.ref }}
+                  node-version: 22
+                  java-version: "17"
+                  install-deps: true
+
+            - name: Run QA contract (native nightly)
+              shell: bash
+              run: |
+                  set -euo pipefail
+
+                  bin/qa-run \
+                    --surface native \
+                    --tags "${TAGS}" \
+                    --platform "${PLATFORM}" \
+                    --device "${APPIUM_DEVICE_NAME}" \
+                    --os-version "${APPIUM_PLATFORM_VERSION}" \
+                    --results-dir reports/results \
+                    --parallel 1 \
+                    --target-env qa \
+                    --source-ref "${GITHUB_REF}" \
+                    --source-sha "${GITHUB_SHA}"
+
+            - name: Upload allure results (native nightly shard)
+              uses: actions/upload-artifact@v4
+              with:
+                  name: ${{ matrix.artifact-name }}
+                  path: reports/results
+                  if-no-files-found: ignore

@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+
+set -uo pipefail
+
+if ! read local_ref local_sha remote_ref remote_sha; then
+	exit 0
+fi
+
+echo -e "\033[36mRunning pre-push hooks\033[0m"
+
+if [[ "${remote_sha}" == "0000000000000000000000000000000000000000" ]]; then
+	range="${local_sha}"
+else
+	range="${remote_sha}..${local_sha}"
+fi
+
+staged=$(git diff --name-only --diff-filter=ACMR "${range}" | grep -v -E '^package-lock\.json$|^node_modules/' | grep -E '\.(cjs|feature|html|js|json|mjs|ts|md|ya?ml)$' || true)
+
+if [ -z "${staged}" ]; then
+	echo "No changes requiring linting or formatting, skipping pre-push hooks"
+	exit 0
+fi
+
+source 'bin/utils'
+
+biome_files=$(echo "${staged}" | grep -E '\.(cjs|js|json|mjs|ts)$' || true)
+gherkin_files=$(echo "${staged}" | grep -E '\.feature$' || true)
+prettier_files=$(echo "${staged}" | grep -E '\.(feature|md|ya?ml)$' || true)
+ts_files=$(echo "${staged}" | grep -E '\.(cjs|js|mjs|ts)$' || true)
+
+biome_failed=false
+gherkin_failed=false
+placeholder_casing_failed=false
+prettier_failed=false
+ts_failed=false
+
+echo -e "Checking formatting and linting..."
+
+if [ -n "${biome_files}" ]; then
+	if ! npx biome check --files-ignore-unknown=true ${biome_files}; then
+		biome_failed=true
+	fi
+else
+	echo "No Biome-supported files"
+fi
+
+if [ -n "${prettier_files}" ]; then
+	if ! npx prettier --check --ignore-unknown ${prettier_files}; then
+		prettier_failed=true
+	fi
+else
+	echo "No Prettier-supported files"
+fi
+
+if [ -n "${gherkin_files}" ]; then
+	if ! npx gherkin-lint ${gherkin_files}; then
+		gherkin_failed=true
+	fi
+
+	if ! node bin/lint-placeholder-casing.js ${gherkin_files}; then
+		placeholder_casing_failed=true
+	fi
+else
+	echo "No .feature files to lint"
+fi
+
+if [ -n "${ts_files}" ]; then
+	tmp_tsconfig="$(mktemp -t ts-changed).json"
+
+	printf "{ \"extends\": \"$(pwd)/tsconfig.json\", \"files\": [" > "${tmp_tsconfig}"
+	lines_to_json_array <<< "${ts_files}" >> "${tmp_tsconfig}"
+	printf '] }' >> "${tmp_tsconfig}"
+
+	if ! npx tsc -p "${tmp_tsconfig}" --noEmit; then
+		ts_failed=true
+	fi
+
+	rm -f "${tmp_tsconfig}"
+else
+	echo "No TypeScript files changed"
+fi
+
+if "${biome_failed}" || "${gherkin_failed}" || "${placeholder_casing_failed}" || "${prettier_failed}" || "${ts_failed}"; then
+	echo -e "\033[31m❌ Pre-push checks failed:\033[0m"
+	if "${biome_failed}"; then
+		echo " - Biome check failed"
+	fi
+
+	if "${gherkin_failed}" || "${placeholder_casing_failed}"; then
+		echo " - Gherkin lint failed"
+	fi
+
+	if "${prettier_failed}"; then
+		echo " - Prettier check failed"
+	fi
+
+	if "${ts_failed}"; then
+		echo " - Type check failed"
+	fi
+
+	exit 1
+fi
+
+echo -e "\033[32m✅ All checks passed!\033[0m"
+exit 0

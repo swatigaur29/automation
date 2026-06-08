@@ -1,0 +1,25 @@
+# Ignore everything by default
+**
+
+# Re-include directories so Prettier can descend into them
+!*/
+!bin/
+
+# Re-include the file types for Prettier to process
+!**/*.md
+!**/*.yaml
+!**/*.yml
+!**/*.tf
+!**/*.tfvars
+!bin/**
+
+# Exclude JS files in /bin (handled by Biome)
+bin/**/*.js
+
+# Ignore Vale artifacts, build output, etc.
+.agent-dispatch/**/*
+.git/**/*
+.vale/**/*
+dist/**/*
+node_modules/**/*
+tmp/**/*

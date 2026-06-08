@@ -1,0 +1,137 @@
+name: Manual Checklist
+
+on:
+    workflow_dispatch:
+        inputs:
+            git_tag:
+                description: Git tag or ref to checkout
+                required: false
+
+            native_version:
+                description: Native app version like 2025.10.2 (maps to tag native-v{version})
+                required: false
+
+            web_version:
+                description: Web app version like 2025.10.2 (maps to tag web-v{version})
+                required: false
+
+    repository_dispatch:
+        types: [web-release, native-release]
+
+jobs:
+    generate-checklist:
+        runs-on: ubuntu-latest
+        steps:
+            - name: Resolve ref
+              id: ref
+              shell: bash
+              env:
+                  CLIENT_PAYLOAD_WEB_VERSION: ${{ github.event.client_payload.web_version }}
+                  CLIENT_PAYLOAD_NATIVE_VERSION: ${{ github.event.client_payload.native_version }}
+                  CLIENT_PAYLOAD_GIT_TAG: ${{ github.event.client_payload.git_tag }}
+                  CLIENT_PAYLOAD_RELEASE_TAG: ${{ github.event.client_payload.release_tag }}
+                  INPUT_WEB_VERSION: ${{ github.event.inputs.web_version }}
+                  INPUT_NATIVE_VERSION: ${{ github.event.inputs.native_version }}
+                  INPUT_GIT_TAG: ${{ github.event.inputs.git_tag }}
+                  EVENT_NAME: ${{ github.event_name }}
+                  FALLBACK_REF: ${{ github.ref }}
+                  FALLBACK_REF_NAME: ${{ github.ref_name }}
+              run: |
+                  if [ -n "${CLIENT_PAYLOAD_WEB_VERSION}" ]; then
+                      tag="web-v${CLIENT_PAYLOAD_WEB_VERSION}"
+                      ref="refs/tags/${tag}"
+                  elif [ -n "${CLIENT_PAYLOAD_NATIVE_VERSION}" ]; then
+                      tag="native-v${CLIENT_PAYLOAD_NATIVE_VERSION}"
+                      ref="refs/tags/${tag}"
+                  elif [ -n "${INPUT_WEB_VERSION}" ]; then
+                      tag="web-v${INPUT_WEB_VERSION}"
+                      ref="refs/tags/${tag}"
+                  elif [ -n "${INPUT_NATIVE_VERSION}" ]; then
+                      tag="native-v${INPUT_NATIVE_VERSION}"
+                      ref="refs/tags/${tag}"
+                  elif [ -n "${CLIENT_PAYLOAD_GIT_TAG}" ]; then
+                      ref="${CLIENT_PAYLOAD_GIT_TAG}"
+                      tag="${CLIENT_PAYLOAD_GIT_TAG}"
+                  elif [ -n "${CLIENT_PAYLOAD_RELEASE_TAG}" ]; then
+                      ref="${CLIENT_PAYLOAD_RELEASE_TAG}"
+                      tag="${CLIENT_PAYLOAD_RELEASE_TAG}"
+                  elif [ -n "${INPUT_GIT_TAG}" ]; then
+                      ref="${INPUT_GIT_TAG}"
+                      tag="${INPUT_GIT_TAG}"
+                  else
+                      if [ "${EVENT_NAME}" = "repository_dispatch" ]; then
+                          echo "Error: repository_dispatch requires a web/native version or git_tag." >&2
+                          exit 1
+                      fi
+                      ref="${FALLBACK_REF}"
+                      tag="${FALLBACK_REF_NAME}"
+                  fi
+
+                  tag=${tag#refs/tags/}
+                  tag=${tag#refs/heads/}
+
+                  if [[ "${ref}" == *[$'\001'-$'\037'$'\177']* || "${tag}" == *[$'\001'-$'\037'$'\177']* ]]; then
+                      echo "Error: ref/tag contains invalid control characters." >&2
+                      exit 1
+                  fi
+
+                  if [[ ! "${ref}" =~ ^(refs/(heads|tags)/[A-Za-z0-9._/-]+|[A-Za-z0-9._/-]+)$ ]]; then
+                      echo "Error: invalid ref format." >&2
+                      exit 1
+                  fi
+
+                  if [[ ! "${tag}" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+                      echo "Error: invalid tag format." >&2
+                      exit 1
+                  fi
+
+                  printf 'ref=%s\n' "${ref}" >> "$GITHUB_OUTPUT"
+                  printf 'tag=%s\n' "${tag}" >> "$GITHUB_OUTPUT"
+
+            - name: Checkout workflow repo
+              uses: actions/checkout@v4
+
+            - name: Common setup (checkout + Node + deps)
+              uses: ./.github/actions/setup-common
+              with:
+                  install-deps: true
+                  java-version: "17"
+                  node-version: 22
+                  ref: ${{ steps.ref.outputs.ref }}
+
+            - name: Generate manual checklist
+              id: generate
+              env:
+                  GITHUB_REPO_ROOT: https://github.com/your-org/new-qa-automation/blob/${{ steps.ref.outputs.tag }}/
+                  GOOGLE_DRIVE_CREDENTIALS: ${{ secrets.GOOGLE_DRIVE_CREDENTIALS }}
+                  GOOGLE_DRIVE_ID: ${{ secrets.GOOGLE_DRIVE_ID }}
+                  LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+                  LINEAR_ASSIGNEE_ID: ${{ vars.LINEAR_ASSIGNEE_ID }}
+                  LINEAR_LABEL_IDS: ${{ vars.LINEAR_LABEL_IDS }}
+                  LINEAR_PROJECT_ID: ${{ vars.LINEAR_PROJECT_ID }}
+                  LINEAR_STATE_ID: ${{ vars.LINEAR_STATE_ID }}
+                  LINEAR_TEAM_ID: ${{ vars.LINEAR_TEAM_ID }}
+                  RELEASE_EVENT_TYPE: ${{ github.event.action }}
+                  RELEASE_SOURCE_REPOSITORY: ${{ github.event.client_payload.source_repository }}
+                  RELEASE_SOURCE_SHA: ${{ github.event.client_payload.source_sha }}
+                  RELEASE_TAG: ${{ github.event.client_payload.release_tag || github.event.client_payload.git_tag || steps.ref.outputs.tag }}
+                  RELEASE_URL: ${{ github.event.client_payload.release_url }}
+                  RELEASE_VERSION: ${{ github.event.client_payload.release_version || github.event.client_payload.web_version || github.event.client_payload.native_version || github.event.inputs.web_version || github.event.inputs.native_version }}
+
+              run: npm run create:checklist
+
+            - name: Write checklist summary
+              env:
+                  LINEAR_ISSUE_URL: ${{ steps.generate.outputs.linear_issue_url }}
+                  SHEET_URL: ${{ steps.generate.outputs.sheet_url }}
+              run: |
+                  {
+                      echo "### Manual checklist"
+                      echo
+                      echo "- Sheet: ${SHEET_URL}"
+                      if [ -n "${LINEAR_ISSUE_URL}" ]; then
+                          echo "- Linear: ${LINEAR_ISSUE_URL}"
+                      else
+                          echo "- Linear: skipped or not configured"
+                      fi
+                  } >> "$GITHUB_STEP_SUMMARY"

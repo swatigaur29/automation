@@ -1,0 +1,63 @@
+name: run-cucumber
+description: Run cucumber-js with a shared interface across platforms
+inputs:
+    platform:
+        description: web or native
+        required: true
+    browser:
+        description: Browser name (web only)
+        required: false
+    form-factor:
+        description: desktop or mobile (web only)
+        required: false
+    web-device:
+        description: Specific device name when form-factor=mobile (web only)
+        required: false
+    device-platform:
+        description: Android | iOS | Web (native only)
+        required: false
+    results-dir:
+        description: Allure results dir
+        required: true
+    tags:
+        description: Cucumber tag expression
+        required: true
+    parallel:
+        description: Parallel workers
+        required: false
+        default: "2"
+    additional-env:
+        description: Optional extra env as KEY=VALUE lines
+        required: false
+runs:
+    using: composite
+    steps:
+        - name: Run Cucumber
+          shell: bash
+          env:
+              ADDITIONAL_ENV: ${{ inputs["additional-env"] }}
+              ALLURE_RESULTS_DIR: ${{ inputs["results-dir"] }}
+              BROWSER: ${{ inputs.browser }}
+              DEVICE_PLATFORM: ${{ inputs["device-platform"] }}
+              PLATFORM: ${{ inputs.platform }}
+              TAGS: ${{ inputs.tags }}
+              WEB_DEVICE: ${{ inputs["web-device"] }}
+              WEB_FORM_FACTOR: ${{ inputs["form-factor"] }}
+
+          run: |
+              set -euo pipefail
+
+              if [[ -n "${ADDITIONAL_ENV:-}" ]]; then
+                while IFS= read -r line; do
+                  # skip empty or comment lines
+                  [[ -z "${line//[[:space:]]/}" || "${line}" =~ ^[[:space:]]*# ]] && continue
+                  # only allow NAME=VALUE with a valid env var name
+                  if [[ "${line}" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+                    export "${line}"
+                  else
+                    echo "Skipping invalid env line: ${line}" >&2
+                  fi
+                done < <(printf '%s\n' "${ADDITIONAL_ENV}")
+              fi
+
+              npx cucumber-js --config cucumber.config.cjs --tags "$TAGS" --parallel "${{ inputs.parallel }}"

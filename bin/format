@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+check_mode=false
+
+if [ "$#" -gt 0 ] && [ "${1}" = "--check" ]; then
+	check_mode=true
+	shift
+fi
+
+if [ "$#" -eq 0 ]; then
+	args=(".")
+else
+	args=("$@")
+fi
+
+filtered_args=()
+
+for path in "${args[@]}"; do
+	case "${path}" in
+		package-lock.json | node_modules | node_modules/*)
+			continue
+			;;
+		*)
+			filtered_args+=("${path}")
+			;;
+	esac
+done
+
+if "${check_mode}"; then
+	mode=""
+	label="Checking"
+else
+	mode="--write"
+	label="Formatting"
+fi
+
+echo "${label} .feature files with Prettier..."
+npx prettier "${mode}" --ignore-unknown "${args[@]}"
+
+if [ "${#filtered_args[@]}" -gt 0 ]; then
+	echo "${label} Biome-supported files..."
+	npx biome format "${mode}" --files-ignore-unknown true "${filtered_args[@]}"
+else
+	echo "No Biome-supported files"
+fi
